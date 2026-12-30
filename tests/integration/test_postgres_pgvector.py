@@ -63,7 +63,7 @@ def test_real_postgres_connection_and_pgvector_extension():
 
             # 3. Insert vectors
             v1 = [0.1] * 384
-            v2 = [0.9] * 384
+            v2 = [0.9, -0.9] * 192  # another direction: cosine distance ignores length
             conn.execute(
                 text(f"INSERT INTO {unique_table} (title, embedding) VALUES (:title, :emb);"),
                 {"title": "Doc Alpha", "emb": str(v1)},
@@ -90,7 +90,7 @@ def test_real_postgres_connection_and_pgvector_extension():
 
             assert result is not None
             assert result[0] == "Doc Alpha"
-            assert result[1] >= 0.0
+            assert abs(result[1]) < 1e-6  # same direction as the query
 
         finally:
             # Guaranteed cleanup in finally block

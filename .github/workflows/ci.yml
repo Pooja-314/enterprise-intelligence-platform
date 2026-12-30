@@ -37,8 +37,7 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-bge-small-en-v1.5
       - name: Download embedding model
-        run: |
-          python -c "from huggingface_hub import hf_hub_download as d; [d('BAAI/bge-small-en-v1.5', f) for f in ('onnx/model.onnx','tokenizer.json','tokenizer_config.json','vocab.txt','config.json')]"
+        run: python -c "from huggingface_hub import snapshot_download as d; d('BAAI/bge-small-en-v1.5', ignore_patterns=['pytorch_model.bin'])"
       - name: Production must refuse default secrets
         run: |
           if ENVIRONMENT=production python -c "import app.config"; then
