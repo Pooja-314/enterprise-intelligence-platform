@@ -57,7 +57,7 @@ STRICT CITATION & FACTUAL INTEGRITY RULES:
         self.router = router or llm_router
         self.verifier = verifier or claim_verifier
 
-    def _execute(self, db: Session, args: ReportGenArgs) -> Dict[str, Any]:
+    def _execute(self, db: Session, args: ReportGenArgs, user_id: int) -> Dict[str, Any]:
         # 1. Evidence gathering across knowledge base
         chunks: List[RetrievedChunk] = []
 
@@ -66,6 +66,7 @@ STRICT CITATION & FACTUAL INTEGRITY RULES:
                 doc_chunks = self.retriever.retrieve(
                     db=db,
                     query=args.topic,
+                    user_id=user_id,
                     top_k=max(2, args.max_evidence_chunks // len(args.target_document_ids)),
                     document_id=doc_id,
                 )
@@ -74,6 +75,7 @@ STRICT CITATION & FACTUAL INTEGRITY RULES:
             chunks = self.retriever.retrieve(
                 db=db,
                 query=args.topic,
+                user_id=user_id,
                 top_k=args.max_evidence_chunks,
             )
 

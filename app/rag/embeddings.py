@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from app.config import settings
+from app.core.errors import AppException
 
 # Force single-threading across CPU math libraries to stay strictly within 512MB RAM limit on Render
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -36,6 +37,11 @@ def release_system_memory() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except Exception:
         pass
+
+
+class EmbeddingModelUnavailableError(AppException, RuntimeError):
+    status_code = 503
+    error_code = "EMBEDDING_MODEL_UNAVAILABLE"
 
 
 class ONNXEmbeddingEngine:
@@ -132,6 +138,7 @@ class EmbeddingService:
         self.dimension = dimension or settings.EMBEDDING_DIMENSION
         self._model = None
         self._load_attempted = False
+        self._load_error: Optional[str] = None
         self._is_quantized = False
         self._precision = "fp32"
         self._engine = "onnxruntime"
@@ -252,8 +259,7 @@ class EmbeddingService:
                         logger.debug(f"ONNX download attempt for {candidate} failed: {e}")
 
             # Phase 3: Non-production fallback to SentenceTransformer (only if test injected loader or non-production environment)
-            env = getattr(settings, "ENVIRONMENT", "").lower()
-            is_prod = env in ["production", "staging"]
+            is_prod = settings.is_production
 
             if loaded_model is None and (not is_prod or self._transformer_loader is not None):
                 for candidate in candidates:
@@ -290,17 +296,28 @@ class EmbeddingService:
                 )
                 release_system_memory()
             else:
-                if is_prod:
-                    raise RuntimeError(
-                        f"CRITICAL: Production ONNX neural embedding model could not be loaded for '{self.model_name}'. "
-                        f"Checked candidates: {candidates}. Last error: {last_err}. "
-                        f"PyTorch fallback is strictly disabled in production to protect against 512MB OOM crash."
-                    )
-                logger.warning(
-                    f"Neural embedding model not available (error: {last_err}). Deterministic fallback active for isolated tests only."
+                kind = "CRITICAL: Production ONNX neural embedding model" if is_prod else "Embedding model"
+                self._load_error = (
+                    f"{kind} could not be loaded for '{self.model_name}'. "
+                    f"Checked candidates: {candidates}. Last error: {last_err}."
                 )
-                self._model = None
+                if is_prod:
+                    self._load_error += " PyTorch fallback is strictly disabled in production to protect against 512MB OOM crash."
+                logger.error(self._load_error)
+
+        # Checked on every call, not only the first: a cached failure must keep failing.
+        if self._model is None and not self._hash_fallback_allowed():
+            raise EmbeddingModelUnavailableError(self._load_error or "Embedding model is not loaded.")
         return self._model
+
+    @staticmethod
+    def _hash_fallback_allowed() -> bool:
+        """Hash vectors carry no meaning; only tests may opt in, and never production."""
+        return settings.EMBEDDING_ALLOW_HASH_FALLBACK and not settings.is_production
+
+    def require_ready(self) -> None:
+        """Loads the model and runs one real encode. Raises if either fails."""
+        self.embed_text("startup readiness probe")
 
     def get_diagnostic(self) -> dict:
         """Returns diagnostic health and initialization status of the embedding service."""
@@ -313,7 +330,12 @@ class EmbeddingService:
             )
             actual_dim = dim_fn()
 
-        status = "loaded" if is_loaded else ("cached" if is_cached else "ready_for_download")
+        if is_loaded:
+            status = "loaded"
+        elif self._load_error:
+            status = "hash_fallback" if self._hash_fallback_allowed() else "failed"
+        else:
+            status = "cached" if is_cached else "ready_for_download"
         return {
             "model": self.model_name,
             "engine": getattr(self, "_engine", "onnxruntime"),
@@ -326,6 +348,7 @@ class EmbeddingService:
             "process_rss_mb": get_process_memory_mb(),
             "cache_dir": self._get_hf_hub_dir(),
             "status": status,
+            "error": "Model failed to load; see server logs." if self._load_error else None,
         }
 
     def warmup(self) -> bool:
@@ -374,11 +397,9 @@ class EmbeddingService:
                 return res
             except Exception as e:
                 logger.error(f"Error during neural model encoding: {e}")
-                env = getattr(settings, "ENVIRONMENT", "").lower()
-                if env in ["production", "staging"]:
-                    raise
+                raise
 
-        # Deterministic offline fallback for unit tests running without models
+        # Reached only when tests opted in through EMBEDDING_ALLOW_HASH_FALLBACK
         return [self._generate_deterministic_embedding(t) for t in texts]
 
     def _generate_deterministic_embedding(self, text: str) -> List[float]:

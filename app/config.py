@@ -1,7 +1,12 @@
 import json
 from typing import List, Union
-from pydantic import Field, field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_SECRET_KEY = "change-this-to-a-super-secret-random-key-in-production-min-32-chars"
+DEFAULT_ADMIN_PASSWORD = "change_this_admin_password_123!"
+PLACEHOLDER_SECRETS = {DEFAULT_SECRET_KEY, "replace_with_a_secure_random_secret_key"}
 
 
 class Settings(BaseSettings):
@@ -18,7 +23,7 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     PORT: int = 10000
     API_V1_STR: str = "/api/v1"
-    SECRET_KEY: str = "change-this-to-a-super-secret-random-key-in-production-min-32-chars"
+    SECRET_KEY: str = DEFAULT_SECRET_KEY
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
 
@@ -46,6 +51,7 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL_NAME: str = "BAAI/bge-small-en-v1.5"
     EMBEDDING_DIMENSION: int = 384
     EMBEDDING_BATCH_SIZE: int = 32
+    EMBEDDING_ALLOW_HASH_FALLBACK: bool = False  # tests only; ignored in production
 
     # Ingestion & Chunking
     CHUNK_SIZE: int = 500
@@ -62,7 +68,7 @@ class Settings(BaseSettings):
     # Security
     PROMPT_INJECTION_PROTECTION_ENABLED: bool = True
     ADMIN_USERNAME: str = "admin"
-    ADMIN_PASSWORD: str = "change_this_admin_password_123!"
+    ADMIN_PASSWORD: str = DEFAULT_ADMIN_PASSWORD
     CORS_ORIGINS: Union[List[str], str] = [
         "http://localhost:8501",
         "http://localhost:3000",
@@ -82,6 +88,28 @@ class Settings(BaseSettings):
         elif isinstance(v, list):
             return v
         return ["*"]
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() in {"production", "staging"}
+
+    @model_validator(mode="after")
+    def require_production_secrets(self) -> "Settings":
+        """Refuse to start in production/staging on public or missing credentials."""
+        if not self.is_production:
+            return self
+        problems = []
+        if self.SECRET_KEY in PLACEHOLDER_SECRETS or len(self.SECRET_KEY) < 32:
+            problems.append("SECRET_KEY must be a unique random value of at least 32 characters")
+        if self.ADMIN_PASSWORD == DEFAULT_ADMIN_PASSWORD or len(self.ADMIN_PASSWORD) < 12:
+            problems.append("ADMIN_PASSWORD must be changed from the default (at least 12 characters)")
+        if "DATABASE_URL" not in self.model_fields_set:
+            problems.append("DATABASE_URL must be set")
+        if "*" in self.CORS_ORIGINS:
+            problems.append("CORS_ORIGINS must list explicit origins, not '*'")
+        if problems:
+            raise ValueError("Insecure production configuration: " + "; ".join(problems))
+        return self
 
     @property
     def has_groq(self) -> bool:

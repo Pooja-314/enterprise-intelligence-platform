@@ -22,6 +22,7 @@ from app.db.session import SessionLocal
 from app.evaluation.reporter import write_evaluation_reports
 from app.evaluation.runner import DEFAULT_DATASET_PATH, EvaluationRunner, load_eval_dataset
 from app.evaluation.schemas import CaseEvalResult
+from app.ingestion.pipeline import IngestionPipeline
 from app.rag.embeddings import embedding_service
 
 logging.basicConfig(
@@ -29,6 +30,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("run_evaluation")
+
+EVAL_USER_ID = 1  # owner of the documents in the in-memory evaluation databases
 
 
 def _create_ephemeral_offline_session() -> Session:
@@ -43,6 +46,7 @@ def _create_ephemeral_offline_session() -> Session:
     db = session_factory()
 
     doc = Document(
+        owner_id=1,
         id="offline-assessment-doc",
         title="AI_Engineer_Technical_Assessment.pdf",
         filename="AI_Engineer_Technical_Assessment.pdf",
@@ -114,6 +118,30 @@ def _create_ephemeral_offline_session() -> Session:
     return db
 
 
+def _create_corpus_session(corpus_dir: str) -> Session:
+    """Ingest every file of corpus_dir through the real pipeline into an isolated in-memory DB.
+
+    Chunk ids become "<filename>#<chunk_index>" so datasets can name ground-truth chunks.
+    """
+    engine = create_engine(
+        "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    pipeline = IngestionPipeline()
+    files = sorted(p for p in Path(corpus_dir).iterdir() if p.is_file())
+    if not files:
+        raise SystemExit(f"No files in corpus directory {corpus_dir}")
+    for path in files:
+        result = pipeline.ingest_bytes(db=db, filename=path.name, file_bytes=path.read_bytes(), user_id=EVAL_USER_ID)
+        if result.status != "COMPLETED":
+            raise SystemExit(f"Could not ingest {path.name}: {result.error_message}")
+    for chunk, title in db.query(DocumentChunk, Document.title).join(Document).all():
+        chunk.id = f"{title}#{chunk.chunk_index}"
+    db.commit()
+    return db
+
+
 def _print_progress(idx: int, total: int, result: CaseEvalResult) -> None:
     verdict = "PASS" if result.passed else "FAIL"
     print(
@@ -137,6 +165,17 @@ def main(argv: Optional[list] = None) -> int:
         "--dataset",
         default=str(DEFAULT_DATASET_PATH),
         help="Path to evaluation dataset JSON.",
+    )
+    parser.add_argument(
+        "--corpus",
+        default=None,
+        help="Directory of documents to ingest into an isolated in-memory database instead of using DATABASE_URL.",
+    )
+    parser.add_argument(
+        "--user-id",
+        type=int,
+        default=EVAL_USER_ID,
+        help="Owner of the documents to evaluate when reading from DATABASE_URL.",
     )
     parser.add_argument(
         "--top-k",
@@ -178,19 +217,27 @@ def main(argv: Optional[list] = None) -> int:
     if args.limit is not None and args.limit > 0:
         cases = cases[: args.limit]
 
+    # A dataset "<name>.json" is paired with the documents in "<name>_corpus/" when that folder exists.
+    paired_corpus = Path(args.dataset).with_suffix("").with_name(Path(args.dataset).stem + "_corpus")
+    corpus_dir = args.corpus or (str(paired_corpus) if paired_corpus.is_dir() else None)
+
     using_ephemeral_sqlite = False
+    user_id = args.user_id
     db: Session
-    if args.mode == "live":
-        if not (settings.has_groq or settings.has_gemini):
-            print(
-                "ERROR: Neither GROQ_API_KEY nor GEMINI_API_KEY is configured for live evaluation.",
-                file=sys.stderr,
-            )
-            return 1
+    if args.mode == "live" and not (settings.has_groq or settings.has_gemini):
+        print(
+            "ERROR: Neither GROQ_API_KEY nor GEMINI_API_KEY is configured for live evaluation.",
+            file=sys.stderr,
+        )
+        return 1
+    if corpus_dir:
+        db = _create_corpus_session(corpus_dir)
+        user_id = EVAL_USER_ID
+    elif args.mode == "live":
         db = SessionLocal()
         try:
             completed_docs = (
-                db.query(Document).filter(Document.processing_status == "COMPLETED").count()
+                db.query(Document).filter(Document.owner_id == args.user_id, Document.processing_status == "COMPLETED").count()
             )
         except Exception as db_err:
             db.close()
@@ -211,7 +258,7 @@ def main(argv: Optional[list] = None) -> int:
         try:
             completed_docs = (
                 candidate_db.query(Document)
-                .filter(Document.processing_status == "COMPLETED")
+                .filter(Document.owner_id == args.user_id, Document.processing_status == "COMPLETED")
                 .count()
             )
         except Exception:
@@ -227,6 +274,7 @@ def main(argv: Optional[list] = None) -> int:
                 pass
             using_ephemeral_sqlite = True
             db = _create_ephemeral_offline_session()
+            user_id = EVAL_USER_ID
 
     try:
         print(
@@ -246,9 +294,12 @@ def main(argv: Optional[list] = None) -> int:
         report = runner.run(
             db=db,
             cases=cases,
+            user_id=user_id,
             dataset_path=resolved_dataset,
             progress_callback=_print_progress,
         )
+        if corpus_dir:
+            report.environment["database_source"] = f"in-memory SQLite, corpus {Path(corpus_dir).name}"
         if using_ephemeral_sqlite:
             report.environment["database_source"] = "ephemeral_sqlite_sample_fixture"
             report.limitations.append(

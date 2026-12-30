@@ -101,4 +101,4 @@ def test_auth_me_missing_credentials_raises(db_session: Session):
     from app.core.errors import AuthenticationError
 
     with pytest.raises(AuthenticationError):
-        get_current_user(db=db_session, token_auth=None, authorization=None, x_user_id=None)
+        get_current_user(db=db_session, token_auth=None)

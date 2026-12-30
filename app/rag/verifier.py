@@ -81,6 +81,9 @@ class ClaimVerifier:
             s_clean = re.sub(r"\[.*?\]", "", s_clean).strip()
             # Strip leading list markers: e.g. "1. ", "- ", "* "
             s_clean = re.sub(r"^(?:[-*•]|\d+[\.\)])\s*", "", s_clean).strip()
+            # A line that is only bold text is a heading, not a claim
+            if re.fullmatch(r"\*\*[^*]+\*\*:?", s_clean):
+                continue
             # Skip empty, greeting, colon-terminated lead-ins, or pure citation lines
             if len(s_clean) < 15 or s_clean.endswith(":"):
                 continue

@@ -2,15 +2,15 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.core.errors import AppException, app_exception_handler, generic_exception_handler
 from app.core.telemetry import telemetry
 from app.db.session import check_db_connection
 from app.rag.embeddings import embedding_service
+from app.api.deps import get_current_user
 from app.api.documents import router as documents_router
 from app.api.rag import router as rag_router
 from app.api.agent import router as agent_router
@@ -21,6 +21,9 @@ from app.api.dashboard import router as dashboard_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    # Production must never serve with a broken embedding model: fail the deploy instead.
+    if settings.is_production:
+        embedding_service.require_ready()
     yield
 
 
@@ -96,6 +99,8 @@ app.include_router(conversations_router, prefix=settings.API_V1_STR)
 async def health_check():
     """System health check endpoint reporting status of core services."""
     db_health = check_db_connection()
+    if db_health.get("error"):
+        db_health["error"] = "Database unreachable."  # driver text can contain host and user names
     return {
         "status": "healthy" if db_health["connected"] else "degraded",
         "app_name": settings.APP_NAME,
@@ -114,7 +119,7 @@ async def health_check():
     }
 
 
-@app.get(f"{settings.API_V1_STR}/telemetry", tags=["Analytics"])
+@app.get(f"{settings.API_V1_STR}/telemetry", tags=["Analytics"], dependencies=[Depends(get_current_user)])
 async def get_telemetry_summary():
     """Retrieve operational telemetry, token metrics, and latency statistics."""
     return {

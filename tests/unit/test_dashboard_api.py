@@ -11,6 +11,7 @@ def test_dashboard_stats_endpoint(db_session: Session):
     db_session.add(user)
 
     doc = Document(
+        owner_id=501,
         id="doc_dash_1",
         title="Dashboard Test Doc",
         filename="dash.pdf",

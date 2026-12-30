@@ -78,7 +78,7 @@ class ConversationMemoryManager:
             raise EntityNotFoundError(f"Conversation with ID '{conversation_id}' not found.")
 
         # Strict User Isolation check
-        if user_id is not None and conv.user_id is not None and conv.user_id != user_id:
+        if user_id is not None and conv.user_id != user_id:
             logger.warning(
                 f"Unauthorized conversation access attempt: user {user_id} tried to access conv {conversation_id} owned by user {conv.user_id}"
             )

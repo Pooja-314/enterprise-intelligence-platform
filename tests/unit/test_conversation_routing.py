@@ -131,7 +131,7 @@ def test_conversational_greeting_does_not_invoke_agent_loop(db_session: Session)
         router=llm_r,
     )
 
-    result = router.route_and_execute(db=db_session, query="Hello! How are you?")
+    result = router.route_and_execute(db=db_session, user_id=1, query="Hello! How are you?")
 
     assert result.intent == QueryIntent.CONVERSATIONAL
     assert result.status == "COMPLETED"
@@ -194,7 +194,7 @@ def test_document_question_invokes_knowledge_base_search_with_citations(db_sessi
         "Explain the five core modules required by the technical assessment. "
         "For each module, describe its key functional requirements and cite the relevant source document sections or pages."
     )
-    result = router.route_and_execute(db=db_session, query=query)
+    result = router.route_and_execute(db=db_session, user_id=1, query=query)
 
     assert result.intent == QueryIntent.KNOWLEDGE_BASE_RAG
     assert result.status == "COMPLETED"
@@ -237,7 +237,7 @@ def test_rag_routing_enforces_minimum_chunk_budget_when_settings_low(db_session:
         latency_ms=100.0,
     )
     router = ConversationQueryRouter(rag=mock_rag)
-    router.route_and_execute(db=db_session, query="Explain the five core modules...")
+    router.route_and_execute(db=db_session, user_id=1, query="Explain the five core modules...")
 
     mock_rag.query.assert_called_once()
     assert mock_rag.query.call_args[1]["top_k"] >= 8
@@ -270,7 +270,7 @@ def test_document_question_ungrounded_returns_insufficient_evidence(db_session: 
     )
 
     router = ConversationQueryRouter(rag=mock_rag)
-    result = router.route_and_execute(db=db_session, query="What is the secret recipe for quantum teleportation?")
+    result = router.route_and_execute(db=db_session, user_id=1, query="What is the secret recipe for quantum teleportation?")
 
     assert result.intent == QueryIntent.KNOWLEDGE_BASE_RAG
     assert "INSUFFICIENT_EVIDENCE" in result.answer
@@ -287,7 +287,7 @@ def test_rag_search_failure_returns_meaningful_error(db_session: Session):
     mock_rag.query.side_effect = RuntimeError("Database connection pool exhausted")
 
     router = ConversationQueryRouter(rag=mock_rag)
-    result = router.route_and_execute(db=db_session, query="What are the five core modules?")
+    result = router.route_and_execute(db=db_session, user_id=1, query="What are the five core modules?")
 
     assert result.status == "FAILED"
     assert "Database connection pool exhausted" in result.error
@@ -306,7 +306,7 @@ def test_agent_orchestrator_step_failure_returns_meaningful_error(db_session: Se
     failing_router = LLMRouter(primary_provider=FailingLLM(), fallback_provider=FailingLLM(), max_retries=0)
     orchestrator = AgentOrchestrator(router=failing_router, max_iterations=5)
 
-    result = orchestrator.run(db=db_session, query="Analyze data and generate report")
+    result = orchestrator.run(db=db_session, user_id=1, query="Analyze data and generate report")
 
     assert result.status == "FAILED"
     assert result.error is not None
@@ -352,7 +352,7 @@ def test_agent_orchestrator_iteration_limit_enforced_only_when_exhausted(db_sess
     looping_router = LLMRouter(primary_provider=LoopingLLM(), max_retries=0)
     orchestrator = AgentOrchestrator(router=looping_router, tools=[mock_tool], max_iterations=3)
 
-    result = orchestrator.run(db=db_session, query="Continuous search inquiry", max_steps=3)
+    result = orchestrator.run(db=db_session, user_id=1, query="Continuous search inquiry", max_steps=3)
 
     assert result.status == "MAX_STEPS_REACHED"
     assert len(result.steps) == 3

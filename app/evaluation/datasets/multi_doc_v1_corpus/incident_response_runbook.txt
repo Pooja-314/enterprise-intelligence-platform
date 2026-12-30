@@ -1,0 +1,23 @@
+INCIDENT RESPONSE RUNBOOK
+
+Fictional document written for evaluation. Company: Aravalli Components.
+
+SEVERITY LEVELS
+
+SEV1 means the Kaveri order platform is completely unavailable or customer data is exposed. SEV2 means a major feature is degraded for more than 10 percent of users. SEV3 covers minor defects with a workaround.
+
+RESPONSE TARGETS
+
+A SEV1 incident must be acknowledged within 5 minutes and has a resolution target of 4 hours. A SEV2 incident must be acknowledged within 15 minutes and has a resolution target of 12 hours. SEV3 incidents are handled in the next business day.
+
+ROLES
+
+The on-call engineer becomes the incident commander until a dedicated commander is named. For SEV1 the platform director, Meera Joshi, must be called by phone. The communications lead posts a status update every 30 minutes during a SEV1.
+
+ROLLBACK PROCEDURE
+
+If an incident starts within 60 minutes of a deployment, roll back first and investigate afterwards. Rollback uses the command relctl revert with the previous release tag. Database migrations are never rolled back automatically; the database reliability team must approve a manual migration reversal.
+
+POST-INCIDENT REVIEW
+
+A written review is due within 5 business days of every SEV1 and SEV2. Reviews are blameless and must list at least one preventive action with an owner and a due date.

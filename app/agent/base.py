@@ -28,7 +28,7 @@ class BaseTool(abc.ABC):
     description: str
     args_schema: Type[BaseModel]
 
-    def run(self, db: Session, user_id: Optional[int] = None, **kwargs) -> Dict[str, Any]:
+    def run(self, db: Session, user_id: int, **kwargs) -> Dict[str, Any]:
         """Validates arguments, executes tool logic, measures latency, and records audit telemetry."""
         # 1. Strict argument validation using Pydantic schema
         try:
@@ -45,7 +45,7 @@ class BaseTool(abc.ABC):
         error_msg = None
 
         try:
-            result = self._execute(db=db, args=validated_args)
+            result = self._execute(db=db, args=validated_args, user_id=user_id)
             return result
         except Exception as exc:
             status = "FAILED"
@@ -63,8 +63,8 @@ class BaseTool(abc.ABC):
             )
 
     @abc.abstractmethod
-    def _execute(self, db: Session, args: BaseModel) -> Dict[str, Any]:
-        """Core tool implementation."""
+    def _execute(self, db: Session, args: BaseModel, user_id: int) -> Dict[str, Any]:
+        """Core tool implementation. Must only read documents owned by user_id."""
         pass
 
     def _record_audit_log(

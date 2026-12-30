@@ -22,7 +22,7 @@ def test_pipeline_ingest_txt_success(db_session: Session):
     content = "Enterprise Intelligence Platform documentation: Chapter 1 Introduction to Advanced Hybrid Retrieval."
     file_bytes = content.encode("utf-8")
 
-    result = pipeline.ingest_bytes(db=db_session, filename="intro.txt", file_bytes=file_bytes)
+    result = pipeline.ingest_bytes(db=db_session, user_id=1, filename="intro.txt", file_bytes=file_bytes)
 
     assert isinstance(result, IngestionResult)
     assert result.status == ProcessingStatus.COMPLETED.value
@@ -47,7 +47,7 @@ def test_pipeline_ingest_pdf_with_page_metadata(db_session: Session):
     pipeline = IngestionPipeline()
     pdf_bytes = create_sample_pdf("Page 1: Artificial Intelligence systems evaluation standards.")
 
-    result = pipeline.ingest_bytes(db=db_session, filename="standards.pdf", file_bytes=pdf_bytes)
+    result = pipeline.ingest_bytes(db=db_session, user_id=1, filename="standards.pdf", file_bytes=pdf_bytes)
 
     assert result.status == ProcessingStatus.COMPLETED.value
     assert result.file_type == "pdf"
@@ -68,7 +68,7 @@ def test_pipeline_ingest_csv_with_row_metadata(db_session: Session):
     df.to_csv(buf, index=False)
     csv_bytes = buf.getvalue().encode("utf-8")
 
-    result = pipeline.ingest_bytes(db=db_session, filename="llm_benchmarks.csv", file_bytes=csv_bytes)
+    result = pipeline.ingest_bytes(db=db_session, user_id=1, filename="llm_benchmarks.csv", file_bytes=csv_bytes)
     assert result.status == ProcessingStatus.COMPLETED.value
     assert result.file_type == "csv"
 
@@ -84,12 +84,12 @@ def test_pipeline_sha256_duplicate_detection(db_session: Session):
     file_bytes = content.encode("utf-8")
 
     # First ingestion
-    result_1 = pipeline.ingest_bytes(db=db_session, filename="doc_v1.txt", file_bytes=file_bytes)
+    result_1 = pipeline.ingest_bytes(db=db_session, user_id=1, filename="doc_v1.txt", file_bytes=file_bytes)
     assert not result_1.is_duplicate
     assert result_1.status == ProcessingStatus.COMPLETED.value
 
     # Second ingestion with identical content bytes
-    result_2 = pipeline.ingest_bytes(db=db_session, filename="doc_copy.txt", file_bytes=file_bytes)
+    result_2 = pipeline.ingest_bytes(db=db_session, user_id=1, filename="doc_copy.txt", file_bytes=file_bytes)
     assert result_2.is_duplicate
     assert result_2.document_id == result_1.document_id
     assert result_2.content_hash == result_1.content_hash
@@ -103,7 +103,7 @@ def test_pipeline_processing_failure_records_failed_status(db_session: Session):
     pipeline = IngestionPipeline()
     corrupted_pdf = b"%PDF-invalid truncated data"
 
-    result = pipeline.ingest_bytes(db=db_session, filename="broken.pdf", file_bytes=corrupted_pdf)
+    result = pipeline.ingest_bytes(db=db_session, user_id=1, filename="broken.pdf", file_bytes=corrupted_pdf)
 
     assert result.status == ProcessingStatus.FAILED.value
     assert result.error_message is not None
@@ -123,7 +123,7 @@ def test_pipeline_processing_failure_records_failed_status(db_session: Session):
 def test_cascade_delete_removes_chunks(db_session: Session):
     pipeline = IngestionPipeline()
     file_bytes = b"Sample text for cascade deletion verification."
-    result = pipeline.ingest_bytes(db=db_session, filename="delete_me.txt", file_bytes=file_bytes)
+    result = pipeline.ingest_bytes(db=db_session, user_id=1, filename="delete_me.txt", file_bytes=file_bytes)
 
     doc_id = result.document_id
     doc = db_session.query(Document).filter(Document.id == doc_id).first()
@@ -149,7 +149,7 @@ The intelligence platform automates document understanding.
 ## Security Controls
 All uploads are scanned for prompt injection and hashed with SHA-256.
 """
-    result = pipeline.ingest_bytes(db=db_session, filename="security.md", file_bytes=md_content.encode("utf-8"))
+    result = pipeline.ingest_bytes(db=db_session, user_id=1, filename="security.md", file_bytes=md_content.encode("utf-8"))
 
     assert result.status == ProcessingStatus.COMPLETED.value
     assert result.file_type == "md"
@@ -170,7 +170,7 @@ def test_pipeline_transaction_rollback_on_db_error(db_session: Session, monkeypa
 
     monkeypatch.setattr(db_session, "bulk_save_objects", fail_bulk_save)
 
-    result = pipeline.ingest_bytes(db=db_session, filename="rollback_test.txt", file_bytes=file_bytes)
+    result = pipeline.ingest_bytes(db=db_session, user_id=1, filename="rollback_test.txt", file_bytes=file_bytes)
 
     assert result.status == ProcessingStatus.FAILED.value
     assert "Simulated database write timeout" in result.error_message

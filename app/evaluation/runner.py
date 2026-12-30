@@ -35,6 +35,7 @@ from app.evaluation.schemas import (
 )
 from app.llm.base import BaseLLMProvider, LLMResponse
 from app.llm.fallback_router import LLMRouter
+from app.rag.embeddings import embedding_service
 from app.rag.generator import RAGGenerator
 from app.rag.retrieval import HybridRetriever, RetrievedChunk
 from app.rag.verifier import ClaimVerifier
@@ -75,6 +76,7 @@ class TimedRetrieverWrapper:
         self,
         db: Session,
         query: str,
+        user_id: int,
         top_k: Optional[int] = None,
         document_id: Optional[str] = None,
         file_type: Optional[str] = None,
@@ -84,6 +86,7 @@ class TimedRetrieverWrapper:
         chunks = self._retriever.retrieve(
             db=db,
             query=query,
+            user_id=user_id,
             top_k=top_k,
             document_id=document_id,
             file_type=file_type,
@@ -193,8 +196,10 @@ class EvaluationRunner:
         rows = db.query(DocumentChunk.id, DocumentChunk.chunk_index).all()
         return {str(chunk_id): int(chunk_idx) for chunk_id, chunk_idx in rows}
 
-    def _collect_environment_metadata(self, db: Session) -> Dict[str, Any]:
-        docs = db.query(Document).filter(Document.processing_status == "COMPLETED").all()
+    def _collect_environment_metadata(self, db: Session, user_id: int) -> Dict[str, Any]:
+        docs = db.query(Document).filter(
+            Document.owner_id == user_id, Document.processing_status == "COMPLETED"
+        ).all()
         dialect = str(db.bind.dialect.name) if db.bind is not None else "unknown"
         return {
             "mode": self.mode,
@@ -210,6 +215,7 @@ class EvaluationRunner:
             ],
             "top_k": self.top_k,
             "embedding_model": settings.EMBEDDING_MODEL_NAME,
+            "embedding_status": embedding_service.get_diagnostic()["status"],
             "embedding_dimension": settings.EMBEDDING_DIMENSION,
             "primary_llm_model": (
                 settings.GROQ_MODEL if self.mode == "live" else "offline-extractive-harness"
@@ -248,6 +254,7 @@ class EvaluationRunner:
         generator: RAGGenerator,
         timed_retriever: TimedRetrieverWrapper,
         chunk_index_map: Dict[str, int],
+        user_id: int,
     ) -> Tuple[CaseEvalResult, bool]:
         """Run one evaluation case and return (CaseEvalResult, called_llm)."""
         t_start = time.perf_counter()
@@ -264,6 +271,7 @@ class EvaluationRunner:
                 rag_resp = generator.query(
                     db=db,
                     query_text=case.question,
+                    user_id=user_id,
                     top_k=self.top_k,
                 )
                 called_llm = True
@@ -435,12 +443,13 @@ class EvaluationRunner:
         self,
         db: Session,
         cases: List[EvalCase],
+        user_id: int,
         dataset_path: str = str(DEFAULT_DATASET_PATH),
         progress_callback: Optional[Callable[[int, int, CaseEvalResult], None]] = None,
     ) -> EvaluationReport:
         """Execute all evaluation cases and return a structured EvaluationReport."""
         chunk_index_map = self._build_chunk_index_map(db)
-        env_meta = self._collect_environment_metadata(db)
+        env_meta = self._collect_environment_metadata(db, user_id)
         generator, timed_retriever = self._build_generator()
 
         results: List[CaseEvalResult] = []
@@ -453,6 +462,7 @@ class EvaluationRunner:
                 generator=generator,
                 timed_retriever=timed_retriever,
                 chunk_index_map=chunk_index_map,
+                user_id=user_id,
             )
             results.append(res)
             if progress_callback:
@@ -472,7 +482,7 @@ class EvaluationRunner:
         ]
 
         limitations = [
-            "Single-Document Corpus: The live knowledge base currently contains 1 completed document (AI_Engineer_Technical_Assessment.pdf, 27 chunks across 5 pages), so cross-document multi-hop interference is not yet represented.",
+f"Corpus Size: Results come from {len(env_meta['indexed_documents'])} indexed document(s); they do not predict behaviour on a large corpus.",
             "Automated Proxy Correctness: Answer correctness relies on key-fact phrase matching, exact numerical checks, and bi-encoder embedding similarity rather than human grading or an independent LLM-as-judge.",
             "Rule-Based Claim Verification & Injection Defense: ClaimVerifier uses lexical/numerical overlap heuristics rather than NLI entailment, and PromptInjectionDefender uses static regex confidence thresholds (>=0.80).",
             "Free-Tier Provider Constraints: Groq openai/gpt-oss-120b enforces an 8,000 TPM limit and Gemini fallback can experience transient HTTP 503 unavailability under load.",

@@ -73,6 +73,8 @@ class Document(Base):
     __tablename__ = "documents"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    # NULL only for rows that predate ownership; those are visible to nobody.
+    owner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     title = Column(String(255), nullable=False)
     filename = Column(String(255), nullable=False)
     file_type = Column(String(20), nullable=False)  # "pdf", "txt", "md", "csv"

@@ -41,6 +41,7 @@ class DummyLLMProvider(BaseLLMProvider):
 def sample_indexed_documents(db_session: Session):
     # Doc 1: Financial PDF
     doc1 = Document(
+        owner_id=1,
         id="doc_fin_100",
         title="Q3 Financial Overview",
         filename="fin_q3.pdf",
@@ -52,6 +53,7 @@ def sample_indexed_documents(db_session: Session):
     )
     # Doc 2: Security TXT
     doc2 = Document(
+        owner_id=1,
         id="doc_sec_200",
         title="Zero Trust Guidelines",
         filename="security.txt",
@@ -100,7 +102,7 @@ def sample_indexed_documents(db_session: Session):
 
 def test_kb_search_tool_execution(sample_indexed_documents, db_session: Session):
     tool = KnowledgeBaseSearchTool()
-    output = tool.run(db=db_session, query="What was the operating revenue increase?", top_k=3)
+    output = tool.run(db=db_session, user_id=1, query="What was the operating revenue increase?", top_k=3)
 
     assert output["total_retrieved"] >= 1
     top_hit = output["results"][0]
@@ -114,12 +116,12 @@ def test_kb_search_tool_execution(sample_indexed_documents, db_session: Session)
 def test_kb_search_tool_filtering(sample_indexed_documents, db_session: Session):
     tool = KnowledgeBaseSearchTool()
     # Filter strictly by file_type = txt (should only match security document)
-    txt_output = tool.run(db=db_session, query="authentication", file_type="txt", top_k=5)
+    txt_output = tool.run(db=db_session, user_id=1, query="authentication", file_type="txt", top_k=5)
     for r in txt_output["results"]:
         assert r["document_id"] == "doc_sec_200"
 
     # Filter strictly by document_id
-    fin_output = tool.run(db=db_session, query="revenue", document_id="doc_fin_100", top_k=5)
+    fin_output = tool.run(db=db_session, user_id=1, query="revenue", document_id="doc_fin_100", top_k=5)
     assert all(r["document_id"] == "doc_fin_100" for r in fin_output["results"])
 
 
@@ -127,7 +129,7 @@ def test_kb_search_tool_validation_error(db_session: Session):
     tool = KnowledgeBaseSearchTool()
     # top_k > 20 violates schema constraint (le=20)
     with pytest.raises(ToolExecutionError) as exc_info:
-        tool.run(db=db_session, query="test", top_k=99)
+        tool.run(db=db_session, user_id=1, query="test", top_k=99)
     assert "Validation error" in str(exc_info.value)
 
 
@@ -160,7 +162,7 @@ def test_document_analysis_tool_execution(sample_indexed_documents, db_session: 
     router = LLMRouter(primary_provider=mock_llm, max_retries=0)
     tool = DocumentAnalysisTool(router=router)
 
-    output = tool.run(db=db_session, document_id=doc1.id, focus_area="growth metrics")
+    output = tool.run(db=db_session, user_id=1, document_id=doc1.id, focus_area="growth metrics")
     assert output["document_id"] == "doc_fin_100"
     assert output["total_chunks"] == 1
     assert "Revenue surged by 23%" in output["analysis"]
@@ -171,11 +173,12 @@ def test_document_analysis_tool_execution(sample_indexed_documents, db_session: 
 def test_document_analysis_tool_nonexistent_document(db_session: Session):
     tool = DocumentAnalysisTool()
     with pytest.raises(EntityNotFoundError):
-        tool.run(db=db_session, document_id="non_existent_doc_id_999")
+        tool.run(db=db_session, user_id=1, document_id="non_existent_doc_id_999")
 
 
 def test_document_analysis_tool_empty_document(db_session: Session):
     empty_doc = Document(
+        owner_id=1,
         id="doc_empty_99",
         title="Empty Doc",
         filename="empty.txt",
@@ -189,7 +192,7 @@ def test_document_analysis_tool_empty_document(db_session: Session):
     db_session.commit()
 
     tool = DocumentAnalysisTool()
-    res = tool.run(db=db_session, document_id="doc_empty_99")
+    res = tool.run(db=db_session, user_id=1, document_id="doc_empty_99")
     assert res["total_chunks"] == 0
     assert "zero processed chunks" in res["summary"]
 
@@ -209,7 +212,7 @@ def test_report_generation_tool_execution(sample_indexed_documents, db_session: 
     router = LLMRouter(primary_provider=mock_llm, max_retries=0)
     tool = StructuredReportGenerationTool(router=router)
 
-    output = tool.run(db=db_session, topic="Q3 Performance Summary", report_format="executive_summary")
+    output = tool.run(db=db_session, user_id=1, topic="Q3 Performance Summary", report_format="executive_summary")
     assert output["topic"] == "Q3 Performance Summary"
     assert output["evidence_chunks_count"] >= 1
     assert "150 million dollars" in output["report_markdown"]
@@ -221,7 +224,7 @@ def test_report_generation_tool_execution(sample_indexed_documents, db_session: 
 def test_report_generation_tool_empty_knowledge_base(db_session: Session):
     tool = StructuredReportGenerationTool()
     # In an empty database
-    output = tool.run(db=db_session, topic="Quantum Computing Roadmap")
+    output = tool.run(db=db_session, user_id=1, topic="Quantum Computing Roadmap")
     assert output["is_insufficient_evidence"] is True
     assert "No relevant documents were found" in output["report_markdown"]
     assert "Missing Evidence & Information Gaps" in output["report_markdown"]

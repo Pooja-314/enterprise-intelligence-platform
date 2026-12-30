@@ -30,10 +30,11 @@ class KnowledgeBaseSearchTool(BaseTool):
     def __init__(self, retriever: Optional[HybridRetriever] = None):
         self.retriever = retriever or HybridRetriever()
 
-    def _execute(self, db: Session, args: KBSearchArgs) -> Dict[str, Any]:
+    def _execute(self, db: Session, args: KBSearchArgs, user_id: int) -> Dict[str, Any]:
         chunks: List[RetrievedChunk] = self.retriever.retrieve(
             db=db,
             query=args.query,
+            user_id=user_id,
             top_k=args.top_k,
             document_id=args.document_id,
             file_type=args.file_type,

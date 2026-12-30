@@ -1,0 +1,111 @@
+"""HTTP-level authentication, ownership and startup-configuration tests."""
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.orm import Session
+
+from app.config import DEFAULT_SECRET_KEY, Settings
+from app.core.security import SecurityService
+from app.db.models import DocumentChunk, User
+from app.main import app
+
+API = "/api/v1"
+PUBLIC = {("POST", f"{API}/auth/login"), ("POST", f"{API}/auth/register"), ("GET", "/health")}
+
+
+def _auth(user: User) -> dict:
+    return {"Authorization": f"Bearer {SecurityService.create_access_token({'sub': user.id})}"}
+
+
+@pytest.fixture
+def alice_bob(db_session: Session):
+    users = [User(username=n, email=f"{n}@test.local", hashed_password="x") for n in ("alice", "bob")]
+    db_session.add_all(users)
+    db_session.commit()
+    return users
+
+
+def _protected_routes():
+    for path, methods in app.openapi()["paths"].items():
+        for method in methods:
+            if (method.upper(), path) not in PUBLIC:
+                yield method.upper(), path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,path", sorted(_protected_routes()))
+async def test_every_non_public_route_rejects_anonymous_and_spoofed_header(async_client, alice_bob, method, path):
+    url = path.replace("{document_id}", "x").replace("{conversation_id}", "x")
+    for headers in ({}, {"X-User-Id": str(alice_bob[0].id)}, {"Authorization": "Bearer a.b.c"}):
+        response = await async_client.request(method, url, headers=headers)
+        assert response.status_code == 401, (headers, response.text)
+
+
+@pytest.mark.asyncio
+async def test_users_cannot_reach_each_others_documents(async_client, db_session, alice_bob):
+    alice, bob = map(_auth, alice_bob)
+    text = b"The zephyr project budget is 4200 dollars."
+    up = await async_client.post(f"{API}/documents/upload", headers=alice, files={"file": ("a.txt", text)})
+    assert up.status_code == 201 and up.json()["status"] == "COMPLETED"
+    doc_id = up.json()["document_id"]
+    chunk_id = db_session.query(DocumentChunk.id).filter_by(document_id=doc_id).scalar()
+
+    for method, suffix in (("GET", ""), ("GET", "/chunks"), ("DELETE", "")):
+        assert (await async_client.request(method, f"{API}/documents/{doc_id}{suffix}", headers=bob)).status_code == 404
+    assert (await async_client.get(f"{API}/documents", headers=bob)).json() == []
+
+    async def post(path, body, who):
+        return await async_client.post(f"{API}{path}", json=body, headers=who)
+
+    for body in ({"query": "zephyr budget"}, {"query": "zephyr budget", "document_id": doc_id}):
+        assert (await post("/rag/retrieve", body, bob)).json() == []
+        assert len((await post("/rag/retrieve", body, alice)).json()) == 1
+        assert (await post("/rag/query", body, bob)).json()["is_insufficient_evidence"] is True
+        assert (await post("/agent/tools/knowledge_base_search", body, bob)).json()["total_retrieved"] == 0
+    assert (await post("/agent/tools/document_analysis", {"document_id": doc_id}, bob)).status_code == 404
+    report = await post("/agent/tools/generate_report", {"topic": "zephyr", "target_document_ids": [doc_id]}, bob)
+    assert report.json()["citations"] == []
+    verify = await post("/rag/verify", {"answer": "The zephyr budget is 4200 dollars.", "chunk_ids": [chunk_id]}, bob)
+    assert "4200" not in str([c["evidence_snippet"] for c in verify.json()["claims"]])
+
+    stats = (await async_client.get(f"{API}/dashboard/stats", headers=bob)).json()
+    assert stats["documents"]["total"] == 0 and stats["documents"]["total_chunks"] == 0
+    assert all(a["user_id"] == alice_bob[1].id for a in stats["recent_activity"])
+
+    # The same bytes uploaded by Bob become his own document, not a pointer to Alice's.
+    again = await async_client.post(f"{API}/documents/upload", headers=bob, files={"file": ("b.txt", text)})
+    assert again.json()["is_duplicate"] is False and again.json()["document_id"] != doc_id
+    assert (await async_client.get(f"{API}/documents/{doc_id}", headers=alice)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_login_does_not_treat_input_as_a_pattern(async_client, db_session):
+    db_session.add(User(username="carol", email="c@test.local", hashed_password=SecurityService.hash_password("pw-carol")))
+    db_session.commit()
+    assert (await async_client.post(f"{API}/auth/login", json={"username": "caro%", "password": "pw-carol"})).status_code == 401
+    assert (await async_client.post(f"{API}/auth/login", json={"username": "Carol", "password": "pw-carol"})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_oversized_upload_is_rejected(async_client, alice_bob, monkeypatch):
+    monkeypatch.setattr("app.api.documents.settings.MAX_UPLOAD_SIZE_MB", 0)
+    r = await async_client.post(f"{API}/documents/upload", headers=_auth(alice_bob[0]), files={"file": ("a.txt", b"abc")})
+    assert r.status_code == 413
+
+
+GOOD = dict(ENVIRONMENT="production", SECRET_KEY="k" * 40, ADMIN_PASSWORD="long-enough-pass",
+            DATABASE_URL="postgresql://u:p@h/db", CORS_ORIGINS="https://app.example.com")
+
+
+@pytest.mark.parametrize("bad", [
+    {"SECRET_KEY": DEFAULT_SECRET_KEY}, {"SECRET_KEY": "short"}, {"SECRET_KEY": "replace_with_a_secure_random_secret_key"},
+    {"ADMIN_PASSWORD": "change_this_admin_password_123!"}, {"CORS_ORIGINS": "*"},
+])
+@pytest.mark.parametrize("env", ["production", "Staging"])
+def test_production_refuses_insecure_configuration(bad, env):
+    with pytest.raises(ValidationError, match=next(iter(bad))):
+        Settings(_env_file=None, **{**GOOD, **bad, "ENVIRONMENT": env})
+
+
+def test_valid_production_and_default_development_configuration_load():
+    assert Settings(_env_file=None, **GOOD).is_production
+    assert not Settings(_env_file=None, ENVIRONMENT="development").is_production

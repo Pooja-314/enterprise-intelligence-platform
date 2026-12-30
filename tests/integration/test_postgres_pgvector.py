@@ -96,3 +96,40 @@ def test_real_postgres_connection_and_pgvector_extension():
             # Guaranteed cleanup in finally block
             conn.execute(text(f"DROP TABLE IF EXISTS {unique_table};"))
             conn.commit()
+
+
+@pytest.mark.postgres_integration
+@pytest.mark.skipif(not postgres_ok, reason=f"Requires real PostgreSQL + pgvector database. Status: {postgres_reason}")
+def test_postgres_retrieval_only_returns_the_owners_chunks():
+    """The production SQL paths (pgvector and FTS) must filter by owner. Rolled back afterwards."""
+    from sqlalchemy.orm import Session
+    from app.db.models import Base, Document, DocumentChunk, User
+    from app.rag.retrieval import HybridRetriever
+
+    with create_engine(get_migration_database_url()).connect() as conn:
+        outer = conn.begin()
+        try:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            Base.metadata.create_all(conn)
+            db = Session(bind=conn)
+            users = [User(username=f"iso_{n}", email=f"iso_{n}@test.local", hashed_password="x") for n in "ab"]
+            db.add_all(users)
+            db.flush()
+            vector = [1.0] + [0.0] * 383
+            for user in users:
+                doc = Document(owner_id=user.id, title=user.username, filename="f", file_type="txt",
+                               file_size_bytes=1, content_hash=user.username, processing_status="COMPLETED")
+                db.add(doc)
+                db.flush()
+                db.add(DocumentChunk(document_id=doc.id, chunk_index=0, content="zephyr budget figures",
+                                     token_count=3, embedding=vector))
+            db.flush()
+            retriever = HybridRetriever()
+            for user in users:
+                for query in ("zephyr budget", "zephyr unmatchedword"):  # strict FTS, then the OR fallback
+                    rows = retriever.keyword_search(db, query, user.id, 10)
+                    assert {c.document_title for c in rows} == {user.username}
+                rows = retriever.vector_search(db, vector, user.id, 10)
+                assert {c.document_title for c in rows} == {user.username}
+        finally:
+            outer.rollback()

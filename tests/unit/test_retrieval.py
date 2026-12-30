@@ -36,6 +36,7 @@ def test_rrf_mathematical_precision_and_deduplication():
 def test_hybrid_retrieval_and_filtering(db_session: Session):
     # Setup 2 documents in database
     doc1 = Document(
+        owner_id=1,
         id="doc_fin",
         title="Financial Q3 Report",
         filename="fin_q3.pdf",
@@ -46,6 +47,7 @@ def test_hybrid_retrieval_and_filtering(db_session: Session):
         doc_metadata={},
     )
     doc2 = Document(
+        owner_id=1,
         id="doc_sec",
         title="Security Guidelines",
         filename="sec_guide.txt",
@@ -90,7 +92,7 @@ def test_hybrid_retrieval_and_filtering(db_session: Session):
     retriever = HybridRetriever()
 
     # Query targeting finance
-    results = retriever.retrieve(db=db_session, query="What is the net profit growth?", top_k=2)
+    results = retriever.retrieve(db=db_session, user_id=1, query="What is the net profit growth?", top_k=2)
     assert len(results) >= 1
     # Financial chunk should be top
     top_chunk = results[0]
@@ -99,16 +101,26 @@ def test_hybrid_retrieval_and_filtering(db_session: Session):
     assert top_chunk.rrf_score > 0.0
 
     # Test filtering by document_id
-    sec_only = retriever.retrieve(db=db_session, query="profit", document_id="doc_sec", top_k=5)
+    sec_only = retriever.retrieve(db=db_session, user_id=1, query="profit", document_id="doc_sec", top_k=5)
     # doc_sec contains no profit keywords and has opposite vector
     assert all(c.document_id == "doc_sec" for c in sec_only)
 
     # Test filtering by file_type
-    pdf_only = retriever.retrieve(db=db_session, query="authentication", file_type="pdf", top_k=5)
+    pdf_only = retriever.retrieve(db=db_session, user_id=1, query="authentication", file_type="pdf", top_k=5)
     assert all(c.document_id == "doc_fin" for c in pdf_only)
 
 
 def test_retriever_empty_query_returns_empty(db_session: Session):
     retriever = HybridRetriever()
-    assert retriever.retrieve(db=db_session, query="") == []
-    assert retriever.retrieve(db=db_session, query="   ") == []
+    assert retriever.retrieve(db=db_session, user_id=1, query="") == []
+    assert retriever.retrieve(db=db_session, user_id=1, query="   ") == []
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("What is the refund window?", []),
+    ("Contrast annual leave carry-over versus sick leave rules", ["Contrast annual leave carry-over", "sick leave rules"]),
+    ("Module D agent rules, Challenge 7 reliability, and Section 8 live checks", ["Module D agent rules", "Challenge 7 reliability", "Section 8 live checks"]),
+])
+def test_split_sub_queries(query, expected):
+    from app.rag.retrieval import split_sub_queries
+    assert split_sub_queries(query) == expected

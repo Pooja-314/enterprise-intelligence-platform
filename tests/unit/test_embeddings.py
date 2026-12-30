@@ -189,3 +189,19 @@ def test_onnx_embedding_engine_and_pytorch_cosine_similarity():
         assert len(embeddings) == 3
         for emb in embeddings:
             assert len(emb) == 384
+
+
+@pytest.mark.parametrize("environment,allow_hash", [("production", True), ("development", False)])
+def test_missing_model_fails_on_every_call(monkeypatch, environment, allow_hash):
+    """Regression: only the first call raised; later calls silently returned hash vectors."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "ENVIRONMENT", environment)
+    monkeypatch.setattr(settings, "EMBEDDING_ALLOW_HASH_FALLBACK", allow_hash)
+    service = EmbeddingService()
+    with patch.object(service, "_resolve_snapshot_dir", return_value=None), \
+         patch.object(service, "_load_sentence_transformer", side_effect=OSError("no model")), \
+         patch("huggingface_hub.hf_hub_download", side_effect=ConnectionError("offline")):
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="could not be loaded"):
+                service.embed_text("anything")
+    assert service.get_diagnostic()["status"] == "failed"

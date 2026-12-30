@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -55,8 +56,8 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     user = (
         db.query(User)
         .filter(
-            (User.username.ilike(username_or_email))
-            | (User.email.ilike(username_or_email))
+            (func.lower(User.username) == username_or_email)
+            | (func.lower(User.email) == username_or_email)
         )
         .first()
     )
@@ -131,11 +132,12 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
 def register(request: RegisterRequest, db: Session = Depends(get_db)):
     """Registers a new user account with hashed password."""
     # Check if username exists
-    existing = db.query(User).filter(User.username.ilike(request.username)).first()
-    if existing:
+    existing = db.query(User).filter(func.lower(User.username) == request.username.strip().lower()).first()
+    reserved = request.username.strip().lower() == settings.ADMIN_USERNAME.lower()
+    if existing or reserved:
         raise HTTPException(status_code=400, detail="Username is already registered.")
 
-    existing_email = db.query(User).filter(User.email.ilike(request.email)).first()
+    existing_email = db.query(User).filter(func.lower(User.email) == request.email.strip().lower()).first()
     if existing_email:
         raise HTTPException(status_code=400, detail="Email is already registered.")
 

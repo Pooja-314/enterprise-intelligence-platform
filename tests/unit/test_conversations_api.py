@@ -6,10 +6,11 @@ Tests:
 - POST /api/v1/conversations/{id}/messages
 - DELETE /api/v1/conversations/{id}
 - POST /api/v1/conversations/{id}/summarize
-- Auth Dependency (Bearer tokens, X-User-Id, invalid signatures)
+- Auth Dependency (Bearer tokens, invalid signatures, unknown subjects)
 """
 import json
 import pytest
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from app.agent.orchestrator import AgentOrchestrator
@@ -74,26 +75,25 @@ def api_users(db_session: Session):
 
 def test_auth_dependency_missing_token_raises_401(db_session: Session):
     with pytest.raises(AuthenticationError):
-        get_current_user(db=db_session, authorization=None, x_user_id=None)
-
-
-def test_auth_dependency_invalid_bearer_format(db_session: Session):
-    with pytest.raises(AuthenticationError):
-        get_current_user(db=db_session, authorization="Basic some_creds", x_user_id=None)
+        get_current_user(db=db_session, token_auth=None)
 
 
 def test_auth_dependency_valid_jwt_bearer(db_session: Session, api_users):
     u1, _ = api_users
     token = SecurityService.create_access_token({"sub": u1.id, "username": u1.username})
-    user = get_current_user(db=db_session, authorization=f"Bearer {token}", x_user_id=None)
+    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    user = get_current_user(db=db_session, token_auth=creds)
     assert user.id == u1.id
     assert user.username == "alice_api"
 
 
-def test_auth_dependency_x_user_id_header(db_session: Session, api_users):
-    u1, _ = api_users
-    user = get_current_user(db=db_session, authorization=None, x_user_id=str(u1.id))
-    assert user.id == u1.id
+@pytest.mark.parametrize("claims", [{}, {"sub": "abc"}, {"sub": 999999}, {"user_id": 301}])
+def test_auth_dependency_rejects_token_without_known_subject(db_session: Session, api_users, claims):
+    """A signed token must name an existing account: no default user, no auto-created user."""
+    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=SecurityService.create_access_token(claims))
+    with pytest.raises(AuthenticationError):
+        get_current_user(db=db_session, token_auth=creds)
+    assert db_session.query(User).count() == 2
 
 
 # ------------------------------------------------------------------------------

@@ -10,11 +10,13 @@ from app.agent.orchestrator import AgentExecutionResult, agent_orchestrator
 from app.agent.tools.doc_analysis import DocAnalysisArgs, DocumentAnalysisTool
 from app.agent.tools.kb_search import KBSearchArgs, KnowledgeBaseSearchTool
 from app.agent.tools.report_gen import ReportGenArgs, StructuredReportGenerationTool
+from app.api.deps import get_current_user
+from app.db.models import User
 from app.db.session import get_db
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/agent", tags=["AI Agents"])
+router = APIRouter(prefix="/agent", tags=["AI Agents"], dependencies=[Depends(get_current_user)])
 
 
 class AgentRunRequest(BaseModel):
@@ -59,6 +61,7 @@ class ToolDefinitionResponse(BaseModel):
 @router.post("/run", response_model=AgentRunResponse)
 def run_agent_workflow(
     request: AgentRunRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Executes an autonomous multi-step reasoning workflow using registered tools."""
@@ -70,6 +73,7 @@ def run_agent_workflow(
         result: AgentExecutionResult = agent_orchestrator.run(
             db=db,
             query=request.query,
+            user_id=current_user.id,
             max_steps=request.max_steps,
         )
         duration_ms = (time.perf_counter() - start_time) * 1000
@@ -124,28 +128,31 @@ def list_registered_tools():
 @router.post("/tools/knowledge_base_search")
 def execute_knowledge_base_search_tool(
     request: KBSearchArgs,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Direct execution of the Knowledge Base Search Tool."""
     tool = KnowledgeBaseSearchTool()
-    return tool.run(db=db, **request.model_dump())
+    return tool.run(db=db, user_id=current_user.id, **request.model_dump())
 
 
 @router.post("/tools/document_analysis")
 def execute_document_analysis_tool(
     request: DocAnalysisArgs,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Direct execution of the Document Analysis Tool."""
     tool = DocumentAnalysisTool(router=agent_orchestrator.router)
-    return tool.run(db=db, **request.model_dump())
+    return tool.run(db=db, user_id=current_user.id, **request.model_dump())
 
 
 @router.post("/tools/generate_report")
 def execute_report_generation_tool(
     request: ReportGenArgs,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Direct execution of the Structured Report Generation Tool."""
     tool = StructuredReportGenerationTool(router=agent_orchestrator.router)
-    return tool.run(db=db, **request.model_dump())
+    return tool.run(db=db, user_id=current_user.id, **request.model_dump())

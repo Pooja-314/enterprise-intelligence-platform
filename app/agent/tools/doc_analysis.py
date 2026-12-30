@@ -46,9 +46,9 @@ CRITICAL INSTRUCTIONS:
     def __init__(self, router: Optional[LLMRouter] = None):
         self.router = router or llm_router
 
-    def _execute(self, db: Session, args: DocAnalysisArgs) -> Dict[str, Any]:
+    def _execute(self, db: Session, args: DocAnalysisArgs, user_id: int) -> Dict[str, Any]:
         # 1. Fetch Document metadata
-        doc = db.query(Document).filter(Document.id == args.document_id).first()
+        doc = db.query(Document).filter(Document.id == args.document_id, Document.owner_id == user_id).first()
         if not doc:
             raise EntityNotFoundError(f"Document with ID '{args.document_id}' not found.")
 

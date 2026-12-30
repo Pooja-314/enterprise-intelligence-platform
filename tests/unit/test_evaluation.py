@@ -43,6 +43,7 @@ def sqlite_eval_db() -> Session:
     db = session_local()
 
     doc = Document(
+        owner_id=1,
         id="doc-eval-1",
         title="AI_Engineer_Technical_Assessment.pdf",
         filename="AI_Engineer_Technical_Assessment.pdf",
@@ -364,7 +365,7 @@ def test_latency_percentiles_and_offline_runner_end_to_end(sqlite_eval_db: Sessi
     ]
 
     runner = EvaluationRunner(mode="offline", top_k=3)
-    report = runner.run(db=sqlite_eval_db, cases=mini_cases, dataset_path="synthetic-offline")
+    report = runner.run(db=sqlite_eval_db, cases=mini_cases, user_id=1, dataset_path="synthetic-offline")
 
     assert report.mode == "offline"
     assert report.aggregate.total_cases == 4

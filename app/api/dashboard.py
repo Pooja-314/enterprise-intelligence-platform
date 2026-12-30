@@ -18,13 +18,19 @@ def get_dashboard_statistics(
 ) -> Dict[str, Any]:
     """Returns real operational analytics, document counts, and recent activity from the database."""
     # 1. Document metrics
-    total_docs = db.query(Document).count()
-    completed_docs = db.query(Document).filter(Document.processing_status == "COMPLETED").count()
-    failed_docs = db.query(Document).filter(Document.processing_status == "FAILED").count()
-    total_chunks = db.query(DocumentChunk).count()
+    owned = db.query(Document).filter(Document.owner_id == current_user.id)
+    total_docs = owned.count()
+    completed_docs = owned.filter(Document.processing_status == "COMPLETED").count()
+    failed_docs = owned.filter(Document.processing_status == "FAILED").count()
+    total_chunks = (
+        db.query(DocumentChunk)
+        .join(Document, DocumentChunk.document_id == Document.id)
+        .filter(Document.owner_id == current_user.id)
+        .count()
+    )
 
     # 2. Document file type breakdown
-    docs = db.query(Document.file_type).all()
+    docs = owned.with_entities(Document.file_type).all()
     file_type_counts: Dict[str, int] = {}
     for d in docs:
         ft = d[0].lower() if d[0] else "unknown"
@@ -50,6 +56,7 @@ def get_dashboard_statistics(
     # 5. Recent Activity from Audit Logs
     audit_records = (
         db.query(AuditLog)
+        .filter(AuditLog.user_id == current_user.id)
         .order_by(AuditLog.created_at.desc())
         .limit(15)
         .all()

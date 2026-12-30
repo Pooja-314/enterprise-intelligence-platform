@@ -3,8 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.core.errors import PromptInjectionDetectedError
-from app.db.models import DocumentChunk
+from app.api.deps import get_current_user
+from app.db.models import Document, DocumentChunk, User
 from app.db.session import get_db
 from app.rag.generator import RAGResponse, rag_generator
 from app.rag.retrieval import HybridRetriever, RetrievedChunk
@@ -88,12 +88,17 @@ class VerifyRequest(BaseModel):
 
 
 @router.post("/retrieve", response_model=List[RetrievedChunkResponse])
-def retrieve_chunks(request: RetrieveRequest, db: Session = Depends(get_db)):
+def retrieve_chunks(
+    request: RetrieveRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Executes hybrid retrieval (Dense pgvector + Sparse Keyword Search -> RRF fusion)."""
     retriever = HybridRetriever()
     results = retriever.retrieve(
         db=db,
         query=request.query,
+        user_id=current_user.id,
         top_k=request.top_k,
         document_id=request.document_id,
         file_type=request.file_type,
@@ -115,13 +120,18 @@ def retrieve_chunks(request: RetrieveRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/query", response_model=RAGQueryResponse)
-def execute_rag_query(request: RAGQueryRequest, db: Session = Depends(get_db)):
+def execute_rag_query(
+    request: RAGQueryRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Executes end-to-end RAG query with prompt injection defense, multi-provider fallback,
     citation attribution, and claim-level response verification.
     """
     rag_res = rag_generator.query(
         db=db,
         query_text=request.query,
+        user_id=current_user.id,
         top_k=request.top_k,
         document_id=request.document_id,
         file_type=request.file_type,
@@ -176,12 +186,21 @@ def execute_rag_query(request: RAGQueryRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/verify", response_model=ClaimVerificationResponse)
-def verify_answer(request: VerifyRequest, db: Session = Depends(get_db)):
+def verify_answer(
+    request: VerifyRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Standalone claim-level answer verification against provided chunk IDs or evidence snippets."""
     evidence_chunks: List[RetrievedChunk] = []
 
     if request.chunk_ids:
-        chunks = db.query(DocumentChunk).filter(DocumentChunk.id.in_(request.chunk_ids)).all()
+        chunks = (
+            db.query(DocumentChunk)
+            .join(Document, DocumentChunk.document_id == Document.id)
+            .filter(DocumentChunk.id.in_(request.chunk_ids), Document.owner_id == current_user.id)
+            .all()
+        )
         for c in chunks:
             doc_title = c.document.title if c.document else "Document"
             evidence_chunks.append(
