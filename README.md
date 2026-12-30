@@ -14,6 +14,20 @@ An enterprise-grade document intelligence and hybrid RAG platform engineered wit
 
 ---
 
+## Problem
+
+Teams keep answers in PDFs, notes and spreadsheets. Search finds files, not answers, and a chatbot that invents facts is worse than no chatbot. This platform answers questions from a user's own documents, cites the page or row it used, and says so when the documents do not contain the answer.
+
+## Key features
+
+- Upload of PDF, TXT, Markdown and CSV, private to the uploading user
+- Hybrid retrieval (pgvector plus PostgreSQL full-text search, fused by rank), with separate searches for the parts of a multi-part question
+- Cited answers with claim-level verification and refusal when evidence is missing
+- A bounded agent with three tools: search, document analysis, report generation
+- Groq first, Gemini as fallback; prompt-injection screening; per-user conversations
+
+**Demonstration video:** not published yet. The recording script is in [docs/demo-script.md](docs/demo-script.md); add the YouTube link here after uploading.
+
 ## Architecture Overview
 
 ```
@@ -86,7 +100,7 @@ An enterprise-grade document intelligence and hybrid RAG platform engineered wit
     - Status tracking (`PENDING` -> `PROCESSING` -> `COMPLETED`/`FAILED`).
     - Transactional error recording with orphan chunk cleanup.
   - **REST API Endpoints** (`app/api/documents.py`):
-    - `POST /api/v1/documents/upload`: Upload file with deduplication check.
+    - `POST /api/v1/documents/upload`: Upload file with a per-user deduplication check.
     - `GET /api/v1/documents`: List documents with pagination and status filter.
     - `GET /api/v1/documents/{id}`: Detailed document status.
     - `GET /api/v1/documents/{id}/chunks`: Retrieve chunks with embeddings and metadata.
@@ -103,8 +117,8 @@ An enterprise-grade document intelligence and hybrid RAG platform engineered wit
     - Layered context boundary isolation: retrieved content delimited inside `<untrusted_retrieved_context>` XML tags.
     - Strict system prompt directives treating document content as passive untrusted data that cannot issue commands or alter platform instructions.
   - **Intelligent Multi-Provider LLM Integration** (`app/llm/`):
-    - **Primary Provider**: Groq API (`Llama-3.3-70b-versatile`) via official Groq SDK with custom timeouts and telemetry.
-    - **Secondary Provider**: Google Gemini API (`gemini-2.0-flash`) via `google-genai` SDK with intelligent failover.
+    - **Primary Provider**: Groq API (`GROQ_MODEL`, default `openai/gpt-oss-120b`) via official Groq SDK with custom timeouts and telemetry.
+    - **Secondary Provider**: Google Gemini API (`GEMINI_MODEL`, default `gemini-3.8-flash`) via `google-genai` SDK with intelligent failover.
     - **Resilient Router** (`app/llm/fallback_router.py`): Tenacity exponential backoff retries on rate limits, server 5xx errors, and timeouts; transparent failover to secondary provider; provider attribution and token/latency metrics.
   - **Claim-Level AI Response Verification** (`app/rag/verifier.py`):
     - Extracts atomic claims from generated responses (filtering boilerplate and citation tags).
@@ -195,7 +209,7 @@ In a separate terminal:
 
 ### 3. Default Login Credentials
 - **Username:** `admin`
-- **Password:** `change_this_admin_password_123!` (or the configured `ADMIN_PASSWORD` in your `.env` file)
+- **Password:** the `ADMIN_PASSWORD` from your `.env` file. The built-in default works only in development.
 - *Alternatively, click the **Create Account** tab to register a new user.*
 
 ---
@@ -235,3 +249,62 @@ The following integration test is specifically designed to run against a real Po
   - Marker: `@pytest.mark.postgres_integration`
   - When `DATABASE_URL` points to an active PostgreSQL database, it tests `CREATE EXTENSION vector`, creates a vector table, inserts 384-dim embeddings, and executes native cosine distance searches (`<=>`).
   - When a live PostgreSQL instance is not connected, the test is cleanly skipped with an explicit diagnostic message explaining that a real PostgreSQL connection is required.
+
+## Configuration
+
+| Variable | Required in production | Notes |
+|---|---|---|
+| `ENVIRONMENT` | yes | `production` or `staging` turns on the startup checks below |
+| `SECRET_KEY` | yes | At least 32 random characters, for example `openssl rand -hex 32` |
+| `ADMIN_PASSWORD` | yes | At least 12 characters, not the default |
+| `DATABASE_URL` | yes | PostgreSQL with pgvector |
+| `CORS_ORIGINS` | yes | Explicit origins; `*` is refused |
+| `GROQ_API_KEY`, `GEMINI_API_KEY` | one of them | For live answers |
+
+In production the API refuses to start if one of these is missing or still a default, or if the embedding model cannot be loaded.
+
+## Security
+
+- Every route except login, registration and `/health` needs a Bearer token. Identity comes only from the signed token; the old `X-User-Id` header is gone.
+- Documents, chunks, search, RAG, agent tools, dashboard counts and activity are filtered by owner in the database query. Another user's document returns 404.
+- **Upgrading:** run `alembic upgrade head` before starting this version. Existing documents are assigned to the oldest admin account, because their uploader was never recorded.
+
+## Evaluation
+
+```bash
+# Real answers: needs GROQ_API_KEY or GEMINI_API_KEY. Takes about 9 seconds per question to respect free limits.
+python scripts/run_evaluation.py --mode live --dataset app/evaluation/datasets/multi_doc_v1.json
+# Deterministic, no LLM calls
+python scripts/run_evaluation.py --mode offline --dataset app/evaluation/datasets/multi_doc_v1.json
+```
+
+`multi_doc_v1.json` has 56 cases over five documents in four formats: 38 single-fact, 12 multi-hop, 4 unanswerable and 2 injection attempts. The documents beside it are loaded into a temporary in-memory database, so the run never touches yours.
+
+## API
+
+Swagger UI is at `/docs` and ReDoc at `/redoc` on the running backend.
+
+## Architecture decisions
+
+- **ONNX instead of PyTorch** keeps the backend inside a 512 MB instance.
+- **Rank fusion instead of score mixing**, because vector and text scores are not on the same scale.
+- **404 instead of 403** for other users' documents, so identifiers cannot be probed.
+- **Fail at startup, not at the first request**, for secrets and the embedding model.
+
+## What is simulated
+
+| Area | Status | What it really does |
+|---|---|---|
+| Embeddings | Real | `bge-small-en-v1.5` runs locally through ONNX. No API cost. |
+| Answers | Real | Groq, then Gemini. Both need your own free-tier key. |
+| Offline evaluation | **Simulated** | `--mode offline` replaces the LLM with a sentence extractor. Its scores test the pipeline, not answer quality. |
+| Hash embeddings | **Simulated** | Only in tests that set `EMBEDDING_ALLOW_HASH_FALLBACK`. Ignored in production. |
+| Claim verification | Real, rule-based | Compares words and numbers with the evidence. It is not an entailment model. |
+| Document sharing between users | Not implemented | Every document is private to its owner. |
+
+## Limitations
+
+- The benchmark corpus is five short synthetic documents. It is a regression check, not proof of quality on large collections.
+- Live results on this benchmark have not been recorded yet. The older report in `reports/` covers one 27-chunk PDF.
+- Login has no rate limit. Put the API behind one before exposing it publicly.
+- Access tokens last 24 hours and cannot be revoked individually; deactivating the user takes effect at once.
