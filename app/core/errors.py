@@ -55,6 +55,11 @@ class AuthenticationError(AppException):
     error_code = "AUTHENTICATION_FAILED"
 
 
+class RateLimitError(AppException):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    error_code = "RATE_LIMITED"
+
+
 class AuthorizationError(AppException):
     status_code = status.HTTP_403_FORBIDDEN
     error_code = "AUTHORIZATION_FAILED"

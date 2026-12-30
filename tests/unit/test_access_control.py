@@ -3,6 +3,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from app.api import auth
 from app.config import DEFAULT_SECRET_KEY, Settings
 from app.core.security import SecurityService
 from app.db.models import DocumentChunk, User
@@ -109,3 +110,33 @@ def test_production_refuses_insecure_configuration(bad, env):
 def test_valid_production_and_default_development_configuration_load():
     assert Settings(_env_file=None, **GOOD).is_production
     assert not Settings(_env_file=None, ENVIRONMENT="development").is_production
+
+
+@pytest.mark.asyncio
+async def test_login_is_blocked_after_repeated_failures_even_with_the_right_password(async_client, db_session, monkeypatch):
+    monkeypatch.setattr(auth, "_login_attempts", {})
+    for name in ("dora", "erin"):
+        db_session.add(User(username=name, email=f"{name}@test.local", hashed_password=SecurityService.hash_password("right-pw")))
+    db_session.commit()
+
+    async def login(username, password):
+        response = await async_client.post(f"{API}/auth/login", json={"username": username, "password": password})
+        return response.status_code
+
+    # A successful login clears earlier failures.
+    assert [await login("dora", "wrong") for _ in range(auth.MAX_LOGIN_FAILURES - 1)] == [401] * (auth.MAX_LOGIN_FAILURES - 1)
+    assert await login("dora", "right-pw") == 200
+    # The email and the username count against the same account.
+    for i in range(auth.MAX_LOGIN_FAILURES):
+        assert await login("dora" if i % 2 else "dora@test.local", "wrong") == 401
+    assert await login("dora", "right-pw") == 429
+    assert await login("erin", "right-pw") == 200
+    # The block ends when the window has passed.
+    monkeypatch.setattr(auth, "LOGIN_WINDOW_SECONDS", -1)
+    assert await login("dora", "right-pw") == 200
+
+
+@pytest.mark.asyncio
+async def test_admin_email_cannot_be_registered(async_client):
+    body = {"username": "mallory", "email": "Admin@enterprise.local", "password": "pw-mallory"}
+    assert (await async_client.post(f"{API}/auth/register", json=body)).status_code == 400

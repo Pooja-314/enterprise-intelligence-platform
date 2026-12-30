@@ -306,5 +306,5 @@ Swagger UI is at `/docs` and ReDoc at `/redoc` on the running backend.
 
 - The benchmark corpus is five short synthetic documents. It is a regression check, not proof of quality on large collections.
 - Live results on this benchmark have not been recorded yet. The older report in `reports/` covers one 27-chunk PDF.
-- Login has no rate limit. Put the API behind one before exposing it publicly.
+- Login blocks an account for up to 15 minutes after 10 failed attempts. The count is kept in memory, so it resets on restart and is per process. Someone can also use it to lock out an account for that time. Registration has no limit.
 - Access tokens last 24 hours and cannot be revoked individually; deactivating the user takes effect at once.
