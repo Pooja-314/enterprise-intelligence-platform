@@ -10,7 +10,7 @@ from app.agent.orchestrator import AgentExecutionResult, agent_orchestrator
 from app.agent.tools.doc_analysis import DocAnalysisArgs, DocumentAnalysisTool
 from app.agent.tools.kb_search import KBSearchArgs, KnowledgeBaseSearchTool
 from app.agent.tools.report_gen import ReportGenArgs, StructuredReportGenerationTool
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, limit_heavy_requests
 from app.db.models import User
 from app.db.session import get_db
 
@@ -20,7 +20,7 @@ router = APIRouter(prefix="/agent", tags=["AI Agents"], dependencies=[Depends(ge
 
 
 class AgentRunRequest(BaseModel):
-    query: str = Field(..., min_length=1, description="Goal, inquiry, or instruction for the AI Agent.")
+    query: str = Field(..., min_length=1, max_length=4000, description="Goal, inquiry, or instruction for the AI Agent.")
     max_steps: Optional[int] = Field(default=5, ge=1, le=10, description="Maximum reasoning and action iterations.")
 
 
@@ -58,7 +58,7 @@ class ToolDefinitionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-@router.post("/run", response_model=AgentRunResponse)
+@router.post("/run", response_model=AgentRunResponse, dependencies=[Depends(limit_heavy_requests)])
 def run_agent_workflow(
     request: AgentRunRequest,
     current_user: User = Depends(get_current_user),
@@ -125,7 +125,7 @@ def list_registered_tools():
     ]
 
 
-@router.post("/tools/knowledge_base_search")
+@router.post("/tools/knowledge_base_search", dependencies=[Depends(limit_heavy_requests)])
 def execute_knowledge_base_search_tool(
     request: KBSearchArgs,
     current_user: User = Depends(get_current_user),
@@ -136,7 +136,7 @@ def execute_knowledge_base_search_tool(
     return tool.run(db=db, user_id=current_user.id, **request.model_dump())
 
 
-@router.post("/tools/document_analysis")
+@router.post("/tools/document_analysis", dependencies=[Depends(limit_heavy_requests)])
 def execute_document_analysis_tool(
     request: DocAnalysisArgs,
     current_user: User = Depends(get_current_user),
@@ -147,7 +147,7 @@ def execute_document_analysis_tool(
     return tool.run(db=db, user_id=current_user.id, **request.model_dump())
 
 
-@router.post("/tools/generate_report")
+@router.post("/tools/generate_report", dependencies=[Depends(limit_heavy_requests)])
 def execute_report_generation_tool(
     request: ReportGenArgs,
     current_user: User = Depends(get_current_user),

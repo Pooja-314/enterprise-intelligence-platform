@@ -11,7 +11,7 @@ from app.rag.retrieval import HybridRetriever, RetrievedChunk
 
 
 class KBSearchArgs(BaseModel):
-    query: str = Field(..., min_length=1, description="Semantic or keyword search query string.")
+    query: str = Field(..., min_length=1, max_length=4000, description="Semantic or keyword search query string.")
     top_k: int = Field(default=5, ge=1, le=20, description="Maximum number of relevant chunks to retrieve.")
     document_id: Optional[str] = Field(default=None, description="Filter chunks strictly by specific document ID.")
     file_type: Optional[str] = Field(default=None, description="Filter chunks by document file extension (e.g. pdf, csv, txt).")

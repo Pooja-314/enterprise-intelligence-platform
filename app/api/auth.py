@@ -1,4 +1,5 @@
 """Authentication REST API endpoints for user login, registration, and session verification."""
+import hmac
 import threading
 import time
 from datetime import datetime, timezone
@@ -40,13 +41,13 @@ def _count_login_attempt(account: str) -> None:
 
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=255, description="Username or email.")
-    password: str = Field(..., min_length=1, description="Account password.")
+    password: str = Field(..., min_length=1, max_length=256, description="Account password.")
 
 
 class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     email: str = Field(..., min_length=3, max_length=255)
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=6, max_length=256)
 
 
 class TokenResponse(BaseModel):
@@ -104,14 +105,17 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     if not user:
         raise AuthenticationError("Invalid username or password.")
 
-    # 3. Verify password hash
-    if not SecurityService.verify_password(request.password, user.hashed_password):
-        # Fallback check for bootstrap admin password update
-        if user.username == settings.ADMIN_USERNAME and request.password == settings.ADMIN_PASSWORD:
-            user.hashed_password = SecurityService.hash_password(settings.ADMIN_PASSWORD)
+    # 3. Verify the password. For the configured admin only ADMIN_PASSWORD counts: checking the stored
+    # hash first would keep a replaced password valid until the next login with the new one.
+    if user.username == settings.ADMIN_USERNAME:
+        valid = hmac.compare_digest(request.password.encode(), settings.ADMIN_PASSWORD.encode())
+        if valid and not SecurityService.verify_password(request.password, user.hashed_password):
+            user.hashed_password = SecurityService.hash_password(request.password)
             db.commit()
-        else:
-            raise AuthenticationError("Invalid username or password.")
+    else:
+        valid = SecurityService.verify_password(request.password, user.hashed_password)
+    if not valid:
+        raise AuthenticationError("Invalid username or password.")
 
     if not user.is_active:
         raise AuthenticationError("User account is deactivated.")

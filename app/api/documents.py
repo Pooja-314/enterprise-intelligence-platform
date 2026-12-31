@@ -1,10 +1,11 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.errors import DocumentProcessingError, EntityNotFoundError
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, limit_heavy_requests
 from app.config import settings
 from app.db.session import get_db
 from app.db.models import Document, DocumentChunk, User
@@ -62,7 +63,7 @@ class UploadResultResponse(BaseModel):
     duration_ms: float
 
 
-@router.post("/upload", response_model=UploadResultResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/upload", response_model=UploadResultResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(limit_heavy_requests)])
 async def upload_document(
     file: UploadFile = File(...),
     allow_duplicate: bool = Query(default=False),
@@ -81,7 +82,9 @@ async def upload_document(
     if not file_bytes:
         raise DocumentProcessingError(f"Uploaded file '{file.filename}' is 0 bytes.")
 
-    result = pipeline.ingest_bytes(
+    # In a worker thread: parsing and embedding would otherwise block every other request.
+    result = await run_in_threadpool(
+        pipeline.ingest_bytes,
         db=db,
         filename=file.filename,
         file_bytes=file_bytes,

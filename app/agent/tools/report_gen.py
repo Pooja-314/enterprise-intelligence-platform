@@ -14,13 +14,15 @@ from app.rag.verifier import ClaimVerifier, VerificationReport, claim_verifier
 
 
 class ReportGenArgs(BaseModel):
-    topic: str = Field(..., min_length=2, description="Topic or prompt for the structured report.")
+    topic: str = Field(..., min_length=2, max_length=4000, description="Topic or prompt for the structured report.")
     report_format: Optional[str] = Field(
         default="executive_summary",
+        max_length=50,
         description="Format type: 'executive_summary', 'technical_audit', 'risk_assessment', or 'comparative_analysis'."
     )
     target_document_ids: Optional[List[str]] = Field(
         default=None,
+        max_length=10,
         description="Optional list of specific document IDs to restrict evidence gathering to."
     )
     max_evidence_chunks: int = Field(default=5, ge=2, le=10, description="Maximum number of evidence chunks to synthesize.")

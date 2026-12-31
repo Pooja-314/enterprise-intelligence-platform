@@ -1,9 +1,9 @@
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, limit_heavy_requests
 from app.db.models import Document, DocumentChunk, User
 from app.db.session import get_db
 from app.rag.generator import RAGResponse, rag_generator
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/rag", tags=["Hybrid RAG"])
 
 
 class RetrieveRequest(BaseModel):
-    query: str = Field(..., min_length=1, description="Search query string")
+    query: str = Field(..., min_length=1, max_length=4000, description="Search query string")
     top_k: Optional[int] = Field(default=5, ge=1, le=25)
     document_id: Optional[str] = None
     file_type: Optional[str] = None
@@ -35,7 +35,7 @@ class RetrievedChunkResponse(BaseModel):
 
 
 class RAGQueryRequest(BaseModel):
-    query: str = Field(..., min_length=1, description="Question for the RAG platform")
+    query: str = Field(..., min_length=1, max_length=4000, description="Question for the RAG platform")
     top_k: Optional[int] = Field(default=5, ge=1, le=25)
     document_id: Optional[str] = None
     file_type: Optional[str] = None
@@ -82,12 +82,12 @@ class RAGQueryResponse(BaseModel):
 
 
 class VerifyRequest(BaseModel):
-    answer: str = Field(..., min_length=1)
-    chunk_ids: Optional[List[str]] = None
-    evidence_texts: Optional[List[str]] = None
+    answer: str = Field(..., min_length=1, max_length=20000)
+    chunk_ids: Optional[List[str]] = Field(default=None, max_length=50)
+    evidence_texts: Optional[List[Annotated[str, Field(max_length=4000)]]] = Field(default=None, max_length=50)
 
 
-@router.post("/retrieve", response_model=List[RetrievedChunkResponse])
+@router.post("/retrieve", response_model=List[RetrievedChunkResponse], dependencies=[Depends(limit_heavy_requests)])
 def retrieve_chunks(
     request: RetrieveRequest,
     current_user: User = Depends(get_current_user),
@@ -119,7 +119,7 @@ def retrieve_chunks(
     ]
 
 
-@router.post("/query", response_model=RAGQueryResponse)
+@router.post("/query", response_model=RAGQueryResponse, dependencies=[Depends(limit_heavy_requests)])
 def execute_rag_query(
     request: RAGQueryRequest,
     current_user: User = Depends(get_current_user),
@@ -185,7 +185,7 @@ def execute_rag_query(
     )
 
 
-@router.post("/verify", response_model=ClaimVerificationResponse)
+@router.post("/verify", response_model=ClaimVerificationResponse, dependencies=[Depends(limit_heavy_requests)])
 def verify_answer(
     request: VerifyRequest,
     current_user: User = Depends(get_current_user),

@@ -3,7 +3,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.api import auth
+from app.api import auth, deps
 from app.config import DEFAULT_SECRET_KEY, Settings
 from app.core.security import SecurityService
 from app.db.models import DocumentChunk, User
@@ -140,3 +140,52 @@ async def test_login_is_blocked_after_repeated_failures_even_with_the_right_pass
 async def test_admin_email_cannot_be_registered(async_client):
     body = {"username": "mallory", "email": "Admin@enterprise.local", "password": "pw-mallory"}
     assert (await async_client.post(f"{API}/auth/register", json=body)).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_replaced_admin_password_stops_working_at_once(async_client, db_session, monkeypatch):
+    monkeypatch.setattr(auth, "_login_attempts", {})
+    old, new = "change_this_admin_password_123!", "a-new-admin-password"
+    db_session.add(User(username="admin", email="admin@enterprise.local", role="admin",
+                        hashed_password=SecurityService.hash_password(old)))
+    db_session.commit()
+    monkeypatch.setattr(auth.settings, "ADMIN_PASSWORD", new)
+
+    async def login(username, password):
+        return (await async_client.post(f"{API}/auth/login", json={"username": username, "password": password})).status_code
+
+    for name in ("admin", "admin@enterprise.local"):
+        assert await login(name, old) == 401
+        assert await login(name, new) == 200
+        assert await login(name, old) == 401
+
+
+@pytest.mark.asyncio
+async def test_heavy_requests_are_limited_per_user(async_client, alice_bob, monkeypatch):
+    monkeypatch.setattr(deps, "_heavy_requests", {})
+    monkeypatch.setattr(deps, "HEAVY_REQUEST_LIMIT", 2)
+    alice, bob = map(_auth, alice_bob)
+
+    async def search(who):
+        return (await async_client.post(f"{API}/rag/retrieve", json={"query": "x"}, headers=who)).status_code
+
+    assert [await search(alice) for _ in range(3)] == [200, 200, 429]
+    # The limit covers all heavy routes together, and only this user.
+    assert (await async_client.post(f"{API}/agent/run", json={"query": "x"}, headers=alice)).status_code == 429
+    assert (await async_client.post(f"{API}/documents/upload", headers=alice, files={"file": ("a.txt", b"a")})).status_code == 429
+    assert (await async_client.get(f"{API}/documents", headers=alice)).status_code == 200
+    assert await search(bob) == 200
+
+
+@pytest.mark.asyncio
+async def test_overlong_input_and_oversized_documents_are_rejected(async_client, alice_bob, monkeypatch):
+    monkeypatch.setattr(deps, "_heavy_requests", {})
+    alice = _auth(alice_bob[0])
+    for path, field in (("/rag/query", "query"), ("/rag/retrieve", "query"), ("/agent/run", "query"),
+                        ("/agent/tools/knowledge_base_search", "query"), ("/agent/tools/generate_report", "topic")):
+        r = await async_client.post(f"{API}{path}", json={field: "x" * 4001}, headers=alice)
+        assert r.status_code == 422, path
+    monkeypatch.setattr("app.ingestion.pipeline.settings.MAX_CHUNKS_PER_DOCUMENT", 2)
+    rows = b"name\n" + b"\n".join(b"row%d" % i for i in range(3))
+    r = await async_client.post(f"{API}/documents/upload", headers=alice, files={"file": ("a.csv", rows)})
+    assert r.json()["status"] == "FAILED" and "too long" in r.json()["error_message"]

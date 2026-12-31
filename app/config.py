@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = 500
     CHUNK_OVERLAP: int = 50
     MAX_UPLOAD_SIZE_MB: int = 25
+    MAX_CHUNKS_PER_DOCUMENT: int = 500
 
     # RAG & Retrieval
     RRF_K: int = 60

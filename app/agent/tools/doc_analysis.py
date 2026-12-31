@@ -18,6 +18,7 @@ class DocAnalysisArgs(BaseModel):
     document_id: str = Field(..., min_length=1, description="Unique ID of the document to analyze.")
     focus_area: Optional[str] = Field(
         default=None,
+        max_length=500,
         description="Optional thematic focus (e.g. 'financial performance', 'compliance risks', 'technical specs')."
     )
 
