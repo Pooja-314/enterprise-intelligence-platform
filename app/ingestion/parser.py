@@ -3,9 +3,8 @@ import io
 import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
-import pandas as pd
-import pymupdf as fitz
 
+from app.config import settings
 from app.core.errors import DocumentProcessingError
 
 
@@ -68,6 +67,8 @@ class DocumentParser:
 
     @classmethod
     def _parse_pdf(cls, filename: str, file_bytes: bytes, file_size: int, content_hash: str) -> ParsedDocument:
+        import pymupdf as fitz  # loaded only when a PDF arrives, to keep idle memory low
+
         try:
             doc = fitz.open(stream=file_bytes, filetype="pdf")
         except Exception as e:
@@ -192,6 +193,8 @@ class DocumentParser:
 
     @classmethod
     def _parse_csv(cls, filename: str, file_bytes: bytes, file_size: int, content_hash: str) -> ParsedDocument:
+        import pandas as pd  # loaded only when a CSV arrives, to keep idle memory low
+
         try:
             df = pd.read_csv(io.BytesIO(file_bytes))
         except Exception as e:
@@ -224,6 +227,11 @@ class DocumentParser:
                     )
                 )
                 raw_rows.append(row_str)
+                # Every row becomes at least one chunk, so stop here instead of building a list that exhausts memory.
+                if len(sections) > settings.MAX_CHUNKS_PER_DOCUMENT:
+                    raise DocumentProcessingError(
+                        f"Document '{filename}' is too long: more than {settings.MAX_CHUNKS_PER_DOCUMENT} rows."
+                    )
 
         full_raw_text = "\n".join(raw_rows).strip()
         if not full_raw_text:

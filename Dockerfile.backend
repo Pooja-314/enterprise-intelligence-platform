@@ -8,7 +8,8 @@ ENV OMP_NUM_THREADS=1 \
     OPENBLAS_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
     TOKENIZERS_PARALLELISM=false \
-    MALLOC_ARENA_MAX=2
+    MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=65536
 
 # Install system dependencies (build-essential, libpq-dev for postgres)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -18,8 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements-backend.txt .
+RUN pip install --no-cache-dir -r requirements-backend.txt
 
 # Pre-download neural embedding ONNX model and tokenizer into image layer for instant production startup
 RUN python -c "from huggingface_hub import hf_hub_download; \
@@ -28,6 +29,10 @@ RUN python -c "from huggingface_hub import hf_hub_download; \
 
 # Copy application source code
 COPY app/ ./app
+
+# Fail the build, not the running service, if the model cannot load and encode
+RUN python -c "from app.rag.embeddings import embedding_service; embedding_service.require_ready()"
+
 COPY alembic.ini .
 COPY alembic/ ./alembic
 

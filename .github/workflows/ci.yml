@@ -54,3 +54,39 @@ jobs:
         with:
           name: offline-evaluation
           path: ci-reports
+
+  memory:
+    # The production image, capped like Render Free: 512 MB and no swap.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: enterprise_intel
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pymupdf
+      - run: docker build -f Dockerfile.backend -t backend .
+      - run: docker run --rm --network host -e DATABASE_URL backend alembic upgrade head
+      - name: Start in production mode with 512 MB
+        run: |
+          docker run -d --name backend --network host --memory 512m --memory-swap 512m \
+            -e DATABASE_URL -e ENVIRONMENT=production -e DEBUG=false -e CORS_ORIGINS=http://localhost:8501 \
+            -e SECRET_KEY=$(openssl rand -hex 32) -e ADMIN_PASSWORD=$(openssl rand -hex 12) backend
+          curl -sf --retry 30 --retry-delay 2 --retry-all-errors http://localhost:10000/health
+      - name: Use every memory-heavy feature
+        run: python scripts/memory_check.py http://localhost:10000
+      - name: Container survived
+        if: always()
+        run: |
+          docker stats --no-stream backend || true
+          docker logs backend 2>&1 | grep -v '"GET /health' | tail -40
+          test "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}} {{.RestartCount}}' backend)" = "true false 0"
