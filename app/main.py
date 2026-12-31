@@ -21,9 +21,9 @@ from app.api.dashboard import router as dashboard_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    # Production must never serve with a broken embedding model: fail the deploy instead.
+    # The Docker build already loaded and ran the model; here only check that it is present.
     if settings.is_production:
-        embedding_service.require_ready()
+        embedding_service.require_cached()
     yield
 
 

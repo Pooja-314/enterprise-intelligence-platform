@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import os
+import threading
 from typing import Any, Dict, List, Optional
 import numpy as np
 
@@ -47,8 +48,8 @@ class EmbeddingModelUnavailableError(AppException, RuntimeError):
 class ONNXEmbeddingEngine:
     """Ultra-lightweight neural embedding engine powered by pure ONNX Runtime and Tokenizers.
 
-    Eliminates PyTorch and SentenceTransformers from the production inference path,
-    consuming ~65MB total memory while producing strictly identical 384-dimensional
+    Eliminates PyTorch and SentenceTransformers from the production inference path
+    while producing strictly identical 384-dimensional
     unit-normalized dense vectors for pgvector compatibility.
     """
 
@@ -71,7 +72,7 @@ class ONNXEmbeddingEngine:
 
         self.tokenizer = Tokenizer.from_file(tok_path)
         self.tokenizer.enable_truncation(max_length=512)
-        self.tokenizer.enable_padding(length=512)
+        self.tokenizer.enable_padding()  # to the longest text in the batch; a fixed 512 cost ~230MB per call
 
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 1
@@ -81,12 +82,13 @@ class ONNXEmbeddingEngine:
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 
         self.session = ort.InferenceSession(onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
+        self._run_lock = threading.Lock()  # one inference at a time keeps peak memory bounded
 
     def encode(
         self,
         texts: List[str],
         normalize_embeddings: bool = True,
-        batch_size: int = 8,
+        batch_size: int = 1,
         **kwargs
     ) -> np.ndarray:
         """Encodes texts into dense embeddings using BERT CLS token pooling."""
@@ -101,14 +103,15 @@ class ONNXEmbeddingEngine:
             attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
             token_type_ids = np.array([e.type_ids for e in encoded], dtype=np.int64)
 
-            outputs = self.session.run(
-                None,
-                {
-                    "input_ids": input_ids,
-                    "attention_mask": attention_mask,
-                    "token_type_ids": token_type_ids,
-                },
-            )
+            with self._run_lock:
+                outputs = self.session.run(
+                    None,
+                    {
+                        "input_ids": input_ids,
+                        "attention_mask": attention_mask,
+                        "token_type_ids": token_type_ids,
+                    },
+                )
 
             # CLS token pooling (BAAI/bge-small-en-v1.5 uses first token [CLS] at index 0)
             cls_embeddings = outputs[0][:, 0].astype(np.float32)
@@ -138,6 +141,7 @@ class EmbeddingService:
         self.dimension = dimension or settings.EMBEDDING_DIMENSION
         self._model = None
         self._load_attempted = False
+        self._load_lock = threading.Lock()
         self._load_error: Optional[str] = None
         self._is_quantized = False
         self._precision = "fp32"
@@ -207,6 +211,13 @@ class EmbeddingService:
         return None
 
     def _get_model(self):
+        if self._model is not None:
+            return self._model
+        # Loaded on first use: simultaneous first requests must share one load, not start two.
+        with self._load_lock:
+            return self._load_model()
+
+    def _load_model(self):
         if self._model is not None:
             return self._model
 
@@ -315,8 +326,13 @@ class EmbeddingService:
         """Hash vectors carry no meaning; only tests may opt in, and never production."""
         return settings.EMBEDDING_ALLOW_HASH_FALLBACK and not settings.is_production
 
+    def require_cached(self) -> None:
+        """Startup check: the model files are on disk. Loading waits for the first request that needs it."""
+        if not self._is_model_cached(self.model_name):
+            raise EmbeddingModelUnavailableError(f"Embedding model files for '{self.model_name}' are missing.")
+
     def require_ready(self) -> None:
-        """Loads the model and runs one real encode. Raises if either fails."""
+        """Loads the model and runs one real encode. Raises if either fails. Run by the Docker build."""
         self.embed_text("startup readiness probe")
 
     def get_diagnostic(self) -> dict:
@@ -376,7 +392,7 @@ class EmbeddingService:
             try:
                 embeddings = model.encode(
                     texts,
-                    batch_size=min(8, len(texts)),
+                    batch_size=1,
                     normalize_embeddings=True,
                 )
                 # Strictly ensure 32-bit floating point precision and exact unit L2 normalization
