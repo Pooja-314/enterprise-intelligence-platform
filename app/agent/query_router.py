@@ -145,7 +145,7 @@ class ConversationQueryRouter:
         self,
         db: Session,
         query: str,
-        user_id: Optional[int] = None,
+        user_id: int,
         conversation_id: Optional[str] = None,
         conversation_context: Optional[str] = None,
         max_steps: Optional[int] = 5,
@@ -190,6 +190,7 @@ class ConversationQueryRouter:
         return self._handle_knowledge_base_rag(
             db=db,
             query=sanitized_query,
+            user_id=user_id,
             start_time=start_time,
         )
 
@@ -245,7 +246,7 @@ class ConversationQueryRouter:
         self,
         db: Session,
         query: str,
-        user_id: Optional[int],
+        user_id: int,
         start_time: float,
     ) -> RoutedQueryResult:
         """Executes Document Analysis tool for specific document IDs."""
@@ -315,7 +316,7 @@ class ConversationQueryRouter:
         self,
         db: Session,
         query: str,
-        user_id: Optional[int],
+        user_id: int,
         conversation_id: Optional[str],
         conversation_context: Optional[str],
         max_steps: Optional[int],
@@ -359,6 +360,7 @@ class ConversationQueryRouter:
         self,
         db: Session,
         query: str,
+        user_id: int,
         start_time: float,
     ) -> RoutedQueryResult:
         """Executes Hybrid RAG search (pgvector + FTS + RRF) with verified citations."""
@@ -367,6 +369,7 @@ class ConversationQueryRouter:
             rag_res: RAGResponse = self.rag.query(
                 db=db,
                 query_text=query,
+                user_id=user_id,
                 top_k=target_top_k,
             )
             latency_ms = (time.perf_counter() - start_time) * 1000

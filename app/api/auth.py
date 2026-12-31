@@ -1,29 +1,53 @@
 """Authentication REST API endpoints for user login, registration, and session verification."""
+import hmac
+import threading
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.config import settings
-from app.core.errors import AuthenticationError
+from app.core.errors import AuthenticationError, RateLimitError
 from app.core.security import SecurityService
 from app.db.models import AuditLog, User
 from app.db.session import get_db
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+MAX_LOGIN_FAILURES = 10
+LOGIN_WINDOW_SECONDS = 15 * 60
+# shortcut: kept in memory per process and per account, move to the database when running several workers.
+# Not keyed by address: every web user reaches the API from the Streamlit server's address.
+_login_attempts: Dict[str, List[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _count_login_attempt(account: str) -> None:
+    """Counts the attempt before the password check, so parallel guesses cannot slip through."""
+    cutoff = time.monotonic() - LOGIN_WINDOW_SECONDS
+    with _login_lock:
+        if len(_login_attempts) > 10_000:
+            for key in [k for k, v in _login_attempts.items() if v[-1] <= cutoff]:
+                del _login_attempts[key]
+        recent = [t for t in _login_attempts.get(account, []) if t > cutoff]
+        if len(recent) >= MAX_LOGIN_FAILURES:
+            raise RateLimitError("Too many failed logins. Try again in 15 minutes.")
+        _login_attempts[account] = recent + [time.monotonic()]
+
 
 class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=1, description="Username or email.")
-    password: str = Field(..., min_length=1, description="Account password.")
+    username: str = Field(..., min_length=1, max_length=255, description="Username or email.")
+    password: str = Field(..., min_length=1, max_length=256, description="Account password.")
 
 
 class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     email: str = Field(..., min_length=3, max_length=255)
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=6, max_length=256)
 
 
 class TokenResponse(BaseModel):
@@ -55,11 +79,14 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     user = (
         db.query(User)
         .filter(
-            (User.username.ilike(username_or_email))
-            | (User.email.ilike(username_or_email))
+            (func.lower(User.username) == username_or_email)
+            | (func.lower(User.email) == username_or_email)
         )
         .first()
     )
+
+    account = user.username.lower() if user else username_or_email
+    _count_login_attempt(account)
 
     # 2. Bootstrap initial admin user if matching configured admin credentials
     if not user and (username_or_email == settings.ADMIN_USERNAME.lower() or username_or_email == "admin@enterprise.local"):
@@ -78,17 +105,23 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     if not user:
         raise AuthenticationError("Invalid username or password.")
 
-    # 3. Verify password hash
-    if not SecurityService.verify_password(request.password, user.hashed_password):
-        # Fallback check for bootstrap admin password update
-        if user.username == settings.ADMIN_USERNAME and request.password == settings.ADMIN_PASSWORD:
-            user.hashed_password = SecurityService.hash_password(settings.ADMIN_PASSWORD)
+    # 3. Verify the password. For the configured admin only ADMIN_PASSWORD counts: checking the stored
+    # hash first would keep a replaced password valid until the next login with the new one.
+    if user.username == settings.ADMIN_USERNAME:
+        valid = hmac.compare_digest(request.password.encode(), settings.ADMIN_PASSWORD.encode())
+        if valid and not SecurityService.verify_password(request.password, user.hashed_password):
+            user.hashed_password = SecurityService.hash_password(request.password)
             db.commit()
-        else:
-            raise AuthenticationError("Invalid username or password.")
+    else:
+        valid = SecurityService.verify_password(request.password, user.hashed_password)
+    if not valid:
+        raise AuthenticationError("Invalid username or password.")
 
     if not user.is_active:
         raise AuthenticationError("User account is deactivated.")
+
+    with _login_lock:
+        _login_attempts.pop(account, None)
 
     # 4. Generate JWT access token
     token_payload = {
@@ -131,12 +164,14 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
 def register(request: RegisterRequest, db: Session = Depends(get_db)):
     """Registers a new user account with hashed password."""
     # Check if username exists
-    existing = db.query(User).filter(User.username.ilike(request.username)).first()
-    if existing:
+    existing = db.query(User).filter(func.lower(User.username) == request.username.strip().lower()).first()
+    reserved = request.username.strip().lower() == settings.ADMIN_USERNAME.lower()
+    if existing or reserved:
         raise HTTPException(status_code=400, detail="Username is already registered.")
 
-    existing_email = db.query(User).filter(User.email.ilike(request.email)).first()
-    if existing_email:
+    email = request.email.strip().lower()
+    existing_email = db.query(User).filter(func.lower(User.email) == email).first()
+    if existing_email or email == "admin@enterprise.local":
         raise HTTPException(status_code=400, detail="Email is already registered.")
 
     user = User(

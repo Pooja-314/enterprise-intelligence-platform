@@ -1,0 +1,6 @@
+supplier,category,on_time_delivery_pct,defect_rate_pct,contract_end,status
+Nilgiri Castings,castings,97.2,0.4,2027-06-30,preferred
+Godavari Plastics,injection moulding,88.5,1.9,2026-12-31,under review
+Sutlej Fasteners,fasteners,99.1,0.1,2028-03-31,preferred
+Chambal Electronics,sensors,91.4,0.8,2027-09-30,approved
+Tapti Packaging,packaging,84.0,2.6,2026-09-30,probation

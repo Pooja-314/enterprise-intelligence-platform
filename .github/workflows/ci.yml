@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/enterprise_intel
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: enterprise_intel
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Cache embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-bge-small-en-v1.5
+      - name: Download embedding model
+        run: python -c "from huggingface_hub import snapshot_download as d; d('BAAI/bge-small-en-v1.5', ignore_patterns=['pytorch_model.bin'])"
+      - name: Production must refuse default secrets
+        run: |
+          if ENVIRONMENT=production python -c "import app.config"; then
+            echo "Production started with default secrets"; exit 1
+          fi
+      - name: Migrations apply, revert and re-apply
+        run: alembic upgrade head && alembic downgrade -1 && alembic upgrade head
+      - name: Tests
+        run: python -m pytest
+      - name: Offline evaluation (deterministic, no LLM calls)
+        run: python scripts/run_evaluation.py --mode offline --dataset app/evaluation/datasets/multi_doc_v1.json --output-dir ci-reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-evaluation
+          path: ci-reports

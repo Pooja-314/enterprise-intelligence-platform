@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.core.errors import DocumentProcessingError
 from app.db.models import Document, DocumentChunk, ProcessingStatus
 from app.ingestion.chunker import TextChunker
@@ -45,6 +46,7 @@ class IngestionPipeline:
         db: Session,
         filename: str,
         file_bytes: bytes,
+        user_id: int,
         allow_duplicate: bool = False,
     ) -> IngestionResult:
         """Processes raw file bytes from start to finish within a database transaction."""
@@ -52,10 +54,14 @@ class IngestionPipeline:
         content_hash = DocumentParser.calculate_sha256(file_bytes)
         file_size = len(file_bytes)
 
-        # 1. SHA-256 Duplicate Check
+        # 1. SHA-256 Duplicate Check (per owner, so uploads never reveal other users' files)
         existing_doc = (
             db.query(Document)
-            .filter(Document.content_hash == content_hash, Document.processing_status == ProcessingStatus.COMPLETED.value)
+            .filter(
+                Document.owner_id == user_id,
+                Document.content_hash == content_hash,
+                Document.processing_status == ProcessingStatus.COMPLETED.value,
+            )
             .first()
         )
 
@@ -80,6 +86,7 @@ class IngestionPipeline:
 
         document = Document(
             id=doc_id,
+            owner_id=user_id,
             title=filename,
             filename=filename,
             file_type=ext,
@@ -105,6 +112,10 @@ class IngestionPipeline:
             chunks = self.chunker.chunk_sections(parsed_doc.sections)
             if not chunks:
                 raise DocumentProcessingError(f"Document '{filename}' produced 0 chunks after parsing.")
+            if len(chunks) > settings.MAX_CHUNKS_PER_DOCUMENT:
+                raise DocumentProcessingError(
+                    f"Document '{filename}' is too long: {len(chunks)} chunks, the limit is {settings.MAX_CHUNKS_PER_DOCUMENT}."
+                )
 
             # 6. Generate embeddings
             texts_to_embed = [c.content for c in chunks]

@@ -59,7 +59,8 @@ SECURITY DIRECTIVES:
 EVIDENCE & CITATION DIRECTIVES:
 1. Every substantive factual assertion must be directly grounded in the provided context.
 2. Cite sources using the format [Doc: <title>, Page: <page>] or [Doc: <title>, Row: <row>].
-3. If the retrieved evidence does not contain sufficient facts to answer the question with certainty, you MUST respond exactly with:
+3. For a question with several parts, combine evidence from different sources. If only some parts are covered, answer those parts with citations and name the parts the documents do not cover.
+4. If the retrieved evidence contains no facts that answer any part of the question, you MUST respond exactly with:
    INSUFFICIENT_EVIDENCE: The uploaded documents do not contain adequate information to answer this question.
 """
 
@@ -77,6 +78,7 @@ EVIDENCE & CITATION DIRECTIVES:
         self,
         db: Session,
         query_text: str,
+        user_id: int,
         top_k: Optional[int] = None,
         document_id: Optional[str] = None,
         file_type: Optional[str] = None,
@@ -94,6 +96,7 @@ EVIDENCE & CITATION DIRECTIVES:
         chunks = self.retriever.retrieve(
             db=db,
             query=sanitized_query,
+            user_id=user_id,
             top_k=top_k,
             document_id=document_id,
             file_type=file_type,

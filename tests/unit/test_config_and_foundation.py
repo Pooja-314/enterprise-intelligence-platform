@@ -1,4 +1,6 @@
 import pytest
+from app.core.security import SecurityService
+from app.db.models import User
 from app.config import Settings, settings
 from app.core.errors import AppException, AuthenticationError, PromptInjectionDetectedError
 from app.core.security import PromptInjectionDefender, SecurityService
@@ -150,8 +152,14 @@ async def test_api_health_endpoint(async_client):
 
 
 @pytest.mark.asyncio
-async def test_api_telemetry_endpoint(async_client):
-    response = await async_client.get(f"{settings.API_V1_STR}/telemetry")
+async def test_api_telemetry_endpoint(async_client, db_session):
+    url = f"{settings.API_V1_STR}/telemetry"
+    assert (await async_client.get(url)).status_code == 401
+    user = User(username="tele", email="tele@test.local", hashed_password="x")
+    db_session.add(user)
+    db_session.commit()
+    token = SecurityService.create_access_token({"sub": user.id})
+    response = await async_client.get(url, headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
     data = response.json()
     assert "summary" in data

@@ -94,6 +94,7 @@ def setup_demo_db():
     session = SessionLocal()
 
     doc = Document(
+        owner_id=1,
         id="doc_demo_fin",
         title="Q3 Financial Report",
         filename="q3_financials.pdf",

@@ -94,6 +94,7 @@ def audit_database_layer(db: Session):
 
     # A. Test Document -> DocumentChunk Cascade Deletion
     doc = Document(
+        owner_id=1,
         title="Audit Doc",
         filename="audit.txt",
         file_type="txt",
@@ -167,7 +168,7 @@ def audit_ingestion_layer(db: Session):
         "Page 1: Executive brief on Enterprise RAG architecture.",
         "Page 2: Benchmark scores across Groq and Gemini models."
     ])
-    res_pdf = pipeline.ingest_bytes(db=db, filename="report.pdf", file_bytes=pdf_bytes)
+    res_pdf = pipeline.ingest_bytes(db=db, user_id=1, filename="report.pdf", file_bytes=pdf_bytes)
     assert res_pdf.status == "COMPLETED"
     assert res_pdf.total_chunks >= 2
     chunks_pdf = db.query(DocumentChunk).filter(DocumentChunk.document_id == res_pdf.document_id).all()
@@ -178,7 +179,7 @@ def audit_ingestion_layer(db: Session):
 
     # B. Plaintext TXT
     txt_bytes = "Confidential governance policy and operational constraints.".encode("utf-8")
-    res_txt = pipeline.ingest_bytes(db=db, filename="policy.txt", file_bytes=txt_bytes)
+    res_txt = pipeline.ingest_bytes(db=db, user_id=1, filename="policy.txt", file_bytes=txt_bytes)
     assert res_txt.status == "COMPLETED"
     print(f"  [PASS] Plaintext TXT: {res_txt.total_chunks} chunk(s), hash={res_txt.content_hash[:12]}...")
 
@@ -189,7 +190,7 @@ Dual LLM providers with intelligent fallback routing.
 ## Database
 PostgreSQL 16 with pgvector extension enabled.
 """.encode("utf-8")
-    res_md = pipeline.ingest_bytes(db=db, filename="specs.md", file_bytes=md_bytes)
+    res_md = pipeline.ingest_bytes(db=db, user_id=1, filename="specs.md", file_bytes=md_bytes)
     assert res_md.status == "COMPLETED"
     chunks_md = db.query(DocumentChunk).filter(DocumentChunk.document_id == res_md.document_id).all()
     headers = [c.chunk_metadata.get("header") for c in chunks_md]
@@ -200,20 +201,20 @@ PostgreSQL 16 with pgvector extension enabled.
     buf = io.StringIO()
     df.to_csv(buf, index=False)
     csv_bytes = buf.getvalue().encode("utf-8")
-    res_csv = pipeline.ingest_bytes(db=db, filename="services.csv", file_bytes=csv_bytes)
+    res_csv = pipeline.ingest_bytes(db=db, user_id=1, filename="services.csv", file_bytes=csv_bytes)
     assert res_csv.status == "COMPLETED"
     chunks_csv = db.query(DocumentChunk).filter(DocumentChunk.document_id == res_csv.document_id).all()
     assert "Row 1" in chunks_csv[0].content
     print(f"  [PASS] CSV: {len(chunks_csv)} rows converted into structured semantic chunks.")
 
     # E. SHA-256 Deduplication
-    res_dup = pipeline.ingest_bytes(db=db, filename="specs_copy.md", file_bytes=md_bytes)
+    res_dup = pipeline.ingest_bytes(db=db, user_id=1, filename="specs_copy.md", file_bytes=md_bytes)
     assert res_dup.is_duplicate is True
     assert res_dup.document_id == res_md.document_id
     print(f"  [PASS] SHA-256 duplicate detection confirmed (matched doc_id={res_dup.document_id[:8]}...).")
 
     # F. Processing Failure Handling
-    res_fail = pipeline.ingest_bytes(db=db, filename="corrupt.pdf", file_bytes=b"%PDF-corrupted truncated stream")
+    res_fail = pipeline.ingest_bytes(db=db, user_id=1, filename="corrupt.pdf", file_bytes=b"%PDF-corrupted truncated stream")
     assert res_fail.status == "FAILED"
     assert res_fail.error_message is not None
     doc_fail = db.query(Document).filter(Document.id == res_fail.document_id).first()

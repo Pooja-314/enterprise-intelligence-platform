@@ -83,7 +83,7 @@ class AgentOrchestrator:
         self,
         db: Session,
         query: str,
-        user_id: Optional[int] = None,
+        user_id: int,
         max_steps: Optional[int] = None,
         conversation_id: Optional[str] = None,
         conversation_context: Optional[str] = None,

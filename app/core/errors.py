@@ -55,6 +55,11 @@ class AuthenticationError(AppException):
     error_code = "AUTHENTICATION_FAILED"
 
 
+class RateLimitError(AppException):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    error_code = "RATE_LIMITED"
+
+
 class AuthorizationError(AppException):
     status_code = status.HTTP_403_FORBIDDEN
     error_code = "AUTHORIZATION_FAILED"
@@ -90,7 +95,7 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
         content=ErrorResponse(
             error_code="INTERNAL_UNHANDLED_ERROR",
             message="An unexpected server error occurred.",
-            details={"error_type": exc.__class__.__name__, "description": str(exc)},
+            details={"error_type": exc.__class__.__name__},
             request_id=request_id,
         ).model_dump(),
     )

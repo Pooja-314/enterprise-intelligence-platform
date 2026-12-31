@@ -32,6 +32,8 @@ if sys.platform == "win32":
         socket.socketpair = _safe_socketpair
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+os.environ.setdefault("EMBEDDING_ALLOW_HASH_FALLBACK", "true")  # unit tests run without the model
+
 from app.config import settings
 from app.core.telemetry import telemetry
 from app.db.models import Base
