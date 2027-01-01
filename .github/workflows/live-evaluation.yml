@@ -1,0 +1,32 @@
+name: Live evaluation
+
+# Uses the free Groq allowance, so it never runs on its own: start it from the Actions tab.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GROQ_MODEL: openai/gpt-oss-120b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Download embedding model
+        run: python -c "from huggingface_hub import snapshot_download as d; d('BAAI/bge-small-en-v1.5', ignore_patterns=['pytorch_model.bin'])"
+      - name: Evaluate 56 questions over five documents in a temporary database
+        run: python scripts/run_evaluation.py --mode live --delay 15 --dataset app/evaluation/datasets/multi_doc_v1.json
+      - run: cat reports/evaluation_report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live-evaluation
+          path: reports/evaluation_report.*
